@@ -81,8 +81,11 @@ public sealed class DriftReport
 /// <summary>One concrete operation to evaluate against both Left and Right environments.</summary>
 public sealed class DriftOperation
 {
+    private string? _filledIn;
+
     public required string Name { get; init; }
-    public required string Method { get; init; }
+    /// <summary>The method (that of a saved request may contain <c>{{variables}}</c>).</summary>
+    public required string Method { get => _filledIn ?? field; init; }
     /// <summary>URL or relative path template (may contain <c>{{variables}}</c> or OpenAPI <c>{param}</c>).</summary>
     public required string UrlTemplate { get; init; }
     public string? BaseUrlTemplate { get; init; }
@@ -101,6 +104,14 @@ public sealed class DriftOperation
     public IReadOnlyDictionary<string, JsonElement>? ResponseSchemas { get; init; }
     /// <summary>Root OpenAPI document element for resolving <c>$ref</c> pointers inside <see cref="ResponseSchemas"/>.</summary>
     public JsonElement? SchemaRoot { get; init; }
+
+    /// <summary>The same operation with the variables of its method filled in.</summary>
+    internal DriftOperation WithMethod(string method)
+    {
+        var copy = (DriftOperation)MemberwiseClone();
+        copy._filledIn = method;
+        return copy;
+    }
 }
 
 /// <summary>Per-side connection, variable, and mTLS settings for <see cref="EnvironmentDriftRunner"/>.</summary>
@@ -197,7 +208,7 @@ public static class EnvironmentDriftRunner
                 ops.Add(new DriftOperation
                 {
                     Name = CassetteArchive.RedactUrlOrRelative(label),
-                    Method = string.IsNullOrWhiteSpace(req.Method) ? "GET" : req.Method.Trim().ToUpperInvariant(),
+                    Method = string.IsNullOrWhiteSpace(req.Method) ? "GET" : FolderWorkspace.InCapitals(req.Method.Trim()),
                     BaseUrlTemplate = string.IsNullOrWhiteSpace(baseToUse) ? null : baseToUse,
                     UrlTemplate = req.Path ?? "",
                     QueryParams = enabledParams,
@@ -423,6 +434,7 @@ public static class EnvironmentDriftRunner
         int samples,
         CancellationToken ct)
     {
+        op = WithMethod(op, left, right, options, out string? leftProblem, out string? rightProblem);
         var leftOp = left.PrepareOperation is { } prepLeft ? prepLeft(op) : op;
         var rightOp = right.PrepareOperation is { } prepRight ? prepRight(op) : op;
         var leftEnvLookup = left.EnvironmentLookup ?? options.EnvironmentLookup;
@@ -433,6 +445,9 @@ public static class EnvironmentDriftRunner
         string safeLeftUrl = HarWriter.RecordedUrl(leftUrl, includeSecrets: false);
         string safeRightUrl = HarWriter.RecordedUrl(rightUrl, includeSecrets: false);
         string safeOpName = CassetteArchive.RedactUrlOrRelative(op.Name);
+
+        if ((leftProblem ?? rightProblem) is not null)
+            return TransportFailureResult(op, safeLeftUrl, safeRightUrl, leftProblem, rightProblem);
 
         if (!IsSafeMethod(op.Method) && !options.IncludeMutations)
         {
@@ -470,6 +485,11 @@ public static class EnvironmentDriftRunner
         ApiRequest rightReq;
         try { rightReq = BuildRequest(rightOp, rightUrl, right, options); }
         catch (InvalidOperationException ex) { return TransportFailureResult(op, safeLeftUrl, safeRightUrl, null, ex.Message); }
+
+        // Judged as it goes out: what a variable stands for is known only now.
+        if (options.SafeMode && (SafeModePolicy.DescribeHttpBlock(leftReq.Method.Method, leftReq.Headers) ??
+                                 SafeModePolicy.DescribeHttpBlock(rightReq.Method.Method, rightReq.Headers)) is { } blocked)
+            return TransportFailureResult(op, safeLeftUrl, safeRightUrl, blocked, null);
 
         var leftHist = new HdrHistogram();
         var rightHist = new HdrHistogram();
@@ -1077,6 +1097,20 @@ public static class EnvironmentDriftRunner
             Hmac = hmacAuth,
             Timeout = options.Timeout
         };
+    }
+
+    /// <summary>The operation with the method both sides give it, or as it is and what is wrong with it: a
+    /// variable can make it no method at all, or another one on each side, which compares nothing.</summary>
+    internal static DriftOperation WithMethod(DriftOperation op, DriftSideConfig left, DriftSideConfig right, DriftRunOptions options,
+        out string? leftProblem, out string? rightProblem)
+    {
+        string? On(DriftSideConfig side) => RequestRunner.MethodOf(op.Method,
+            s => VariableResolver.Resolve(s, side.Variables, side.EnvironmentLookup ?? options.EnvironmentLookup).Result.ToUpperInvariant());
+        string? l = On(left), r = On(right);
+        leftProblem = l is null ? RequestRunner.NoMethod(op.Method) : null;
+        rightProblem = r is null ? RequestRunner.NoMethod(op.Method)
+            : l is not null && l != r ? $"the saved method '{op.Method}' is not the same on both sides" : null;
+        return l is null || rightProblem is not null ? op : op.WithMethod(l);
     }
 
     public static string ResolveOperationUrl(DriftOperation op, DriftSideConfig side, Func<string, string?>? envLookup)

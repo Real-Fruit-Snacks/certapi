@@ -64,11 +64,12 @@
 <div class="wiki-horizon-rule" aria-hidden="true"></div>
 <p>Reuse one set of requests against many targets — dev, staging, prod — by swapping a named set of variables instead of editing every URL (Uniform Resource Locator).</p>
 <h2 id="the-idea">The idea</h2>
-<p>An <strong>environment</strong> is a named collection of <code>{{variable}}</code> values. Anywhere you write <code>{{name}}</code> — in a URL, a header, or a body — it&#x27;s replaced with the value from the environment you name with <code>--env</code>. Name another environment and the same requests go somewhere else.</p>
+<p>An <strong>environment</strong> is a named collection of <code>{{variable}}</code> values. Anywhere you write <code>{{name}}</code> — in a URL, a header, a body, or the method of a saved request — it&#x27;s replaced with the value from the environment you name with <code>--env</code>. Name another environment and the same requests go somewhere else.</p>
 <p>Example: an environment <strong>Staging</strong> with</p>
 <div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[text]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code>host = staging-api.corp
 apiKey = abc123</code></pre></div>
 <p>lets a request to <code>https://{{host}}/v1/things</code> with header <code>X-Api-Key: {{apiKey}}</code> hit staging, and a <strong>Prod</strong> environment retargets it without touching the request.</p>
+<p>A saved request whose method is not an HTTP method once its variables are filled in is not sent, and the message says so. <code>--safe-mode</code> judges the filled-in method: <code>certapi run</code> reports a request that would write as failed and still sends the others.</p>
 <h2 id="creating-and-editing-environments">Creating and editing environments</h2>
 <p>Environments are part of the workspace. The way to write one by hand is a <a href="32-Git-Workspaces-and-Cassettes.html">folder workspace</a>, where each environment is a text file with one <code>name=value</code> per line:</p>
 <div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> workspace init .\api-workspace

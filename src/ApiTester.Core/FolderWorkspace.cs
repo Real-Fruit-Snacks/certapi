@@ -2473,7 +2473,7 @@ public static class FolderWorkspace
     }
 
     /// <summary>The method in capitals, with its variables as they are.</summary>
-    private static string InCapitals(string method) => VariableResolver.EscapeOutsideTokens(method, text => text.ToUpperInvariant());
+    internal static string InCapitals(string method) => VariableResolver.EscapeOutsideTokens(method, text => text.ToUpperInvariant());
 
     /// <summary>Whether this is a method: the characters that HTTP allows in one, and variables. The first is a
     /// letter, so that no comment and no list item is taken for one.</summary>

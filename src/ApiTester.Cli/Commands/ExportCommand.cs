@@ -273,7 +273,7 @@ public static class ExportCommand
         if (CookieService.CookiesFor(state, url).Any())
             limits.Add($"does not carry the captured session cookies for {TokenService.HostOf(url)}, which certapi run adds");
 
-        var codeReq = new CodeRequest(model.Method, url, headers, body, model.IgnoreServerCert, model.CertThumbprint, contentType)
+        var codeReq = new CodeRequest(R(model.Method), url, headers, body, model.IgnoreServerCert, model.CertThumbprint, contentType)
         {
             Parts = model.IsMultipart
                 ? model.EnabledParts().Select(p => p with { Name = R(p.Name), Value = p.Value is null ? null : R(p.Value) }).ToList()

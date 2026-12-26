@@ -116,7 +116,7 @@ public static partial class McpCommand
                 catch (CliDataException ex) { return Err(ex.Message); }
                 if (leaves.Count != 1) return Err($"'{path}' resolves to {leaves.Count} requests; name a single request");
                 if (services.SafeMode && leaves[0].Node.Request is { } savedReq &&
-                    SafeModePolicy.DescribeHttpBlock(savedReq.Method) is { } safeBlock)
+                    SafeModePolicy.DescribeHttpBlock(SafeModePolicy.BeforeVariables(savedReq.Method)) is { } safeBlock)
                     return PolicyErr(safeBlock);
                 if (leaves[0].Node.Request is { } savedReq2 &&
                     SavedMethodBlock(savedReq2) is { } roBlock)
@@ -166,7 +166,7 @@ public static partial class McpCommand
                     foreach (var step in steps)
                     {
                         if (step.Node.Request is not { } stepReq) continue;
-                        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(stepReq.Method) is { } safeBlock)
+                        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(SafeModePolicy.BeforeVariables(stepReq.Method)) is { } safeBlock)
                             return PolicyErr($"{step.Label}: {safeBlock}");
                         if (SavedMethodBlock(stepReq) is { } roBlock)
                             return PolicyErr($"{step.Label}: {roBlock}");
@@ -196,8 +196,8 @@ public static partial class McpCommand
                         var planned = new JsonObject
                         {
                             ["label"] = st.Label,
-                            ["method"] = sm.Method,
-                            ["url"] = MarkdownSecrets.RedactUrl(shown.Request!.Url)
+                            ["method"] = shown.Request!.Method.Method,
+                            ["url"] = MarkdownSecrets.RedactUrl(shown.Request.Url)
                         };
                         if (real.Unresolved.Count > 0)
                             planned["fromEarlierSteps"] = new JsonArray(real.Unresolved.Select(v => (JsonNode)v).ToArray());

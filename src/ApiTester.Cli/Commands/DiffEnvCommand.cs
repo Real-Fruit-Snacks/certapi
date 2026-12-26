@@ -187,7 +187,7 @@ public static class DiffEnvCommand
             throw new CliDataException("No operations found to compare.");
         if (services.SafeMode)
             foreach (var op in operations)
-                if (SafeModePolicy.IsSafeHttpMethod(op.Method) &&   // the others are not sent
+                if (SafeModePolicy.IsSafeHttpMethod(SafeModePolicy.BeforeVariables(op.Method)) &&   // the others are not sent
                     (SafeModePolicy.DescribeHttpBlock("GET", extraHeaders) ?? SafeModePolicy.DescribeHttpBlock("GET", op.Headers)) is { } blocked)
                     throw new CliUsageException(blocked);
 

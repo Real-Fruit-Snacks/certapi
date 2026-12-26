@@ -236,9 +236,11 @@ public static class BenchCommand
                 : string.IsNullOrEmpty(model.Body) ? null : R(model.Body!);
             var (savedWindows, savedAws, savedHmac) = SavedAuth.For(model, R, model.EffectiveUrl(R), out var authProblem);
             if (authProblem is not null) throw new CliDataException($"'{path}': {authProblem}");
+            string method = methodOpt ?? RequestRunner.MethodOf(model.Method, R)
+                ?? throw new CliDataException($"'{path}': {RequestRunner.NoMethod(model.Method)}");
             request = new ApiRequest
             {
-                Method = new HttpMethod((methodOpt ?? model.Method).ToUpperInvariant()),
+                Method = new HttpMethod(method.ToUpperInvariant()),
                 Url = model.EffectiveUrl(R),
                 Headers = savedHeaders,
                 Body = savedBody,

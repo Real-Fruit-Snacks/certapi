@@ -38,7 +38,7 @@ public static partial class McpCommand
                     catch (InvalidDataException ex) { return Err(ex.Message); }
                     if (recorded is null) return Err($"'{label}' has no stored known-good baseline.");
                     if (services.SafeMode && node.Request is { } kgReq &&
-                        SafeModePolicy.DescribeHttpBlock(kgReq.Method) is { } safeBlock)
+                        SafeModePolicy.DescribeHttpBlock(SafeModePolicy.BeforeVariables(kgReq.Method)) is { } safeBlock)
                         return PolicyErr(safeBlock);
                     if (node.Request is { } kgReq2 && SavedMethodBlock(kgReq2) is { } roBlock)
                         return PolicyErr(roBlock);
@@ -50,7 +50,7 @@ public static partial class McpCommand
                     var ctx = new RequestRunContext
                     {
                         State = state, Client = services.Client, Predicates = predicates,
-                        FindCertificate = services.FindCertificate, DefaultCertificate = cert, AllowUrl = TrackedGate,
+                        FindCertificate = services.FindCertificate, DefaultCertificate = cert, AllowUrl = TrackedGate, RefuseMethod = RefuseMethod,
                         NoAutoToken = noAutoToken, StrictVars = true,
                         Record = false, ShowRedirects = false, TransportOverride = McpTransport, Sent = Record
                     };
@@ -204,7 +204,7 @@ public static partial class McpCommand
                 }
 
                 foreach (var op in ops)
-                    if (EnvironmentDriftRunner.IsSafeMethod(op.Method) && dlp.CheckMethodOverride(op.Headers) is { } overrideBlock)
+                    if (EnvironmentDriftRunner.IsSafeMethod(SafeModePolicy.BeforeVariables(op.Method)) && dlp.CheckMethodOverride(op.Headers) is { } overrideBlock)
                         return PolicyErr($"{op.Name}: {overrideBlock}");
 
                 var transport = McpTransport(new TransportOptions { IgnoreServerCertificateErrors = insecure });
@@ -258,8 +258,10 @@ public static partial class McpCommand
                 {
                     var plannedOps = new JsonArray();
                     string? firstLeft = null;
-                    foreach (var op in ops)
+                    foreach (var saved in ops)
                     {
+                        var op = EnvironmentDriftRunner.WithMethod(saved, leftSide, rightSide, runOpts, out string? leftProblem, out string? rightProblem);
+                        if ((leftProblem ?? rightProblem) is { } methodProblem) return Err($"{op.Name}: {methodProblem}");
                         if (!EnvironmentDriftRunner.IsSafeMethod(op.Method) && !runOpts.IncludeMutations)
                             continue;
                         string lResolved = EnvironmentDriftRunner.ResolveOperationUrl(op, leftSide, null);
