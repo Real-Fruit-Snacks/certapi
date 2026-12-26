@@ -1216,7 +1216,8 @@ Writes collections — optionally one root folder — as an OpenAPI 3.0 document
 a security scheme description only, never the secrets.** An operation on another host than the
 document's gets a `servers` entry of its own, a `{{variable}}` in a path becomes a declared path
 parameter, and a request the document has no place for (a second one with the same method and path, or a
-method OpenAPI does not know) is named in a warning.
+method OpenAPI does not know) is named in a warning. A request's name becomes the `summary`, without a
+key that stands in it.
 
 ### code
 
@@ -2385,7 +2386,7 @@ Crawls an authenticated portal within its same-origin boundary, extracts REST, G
 | `--openapi <file>` | none | Write inferred OpenAPI 3.1.0 JSON specification |
 | `--collection <file>` | none | Write runnable `certapi` collection JSON with baseline assertions |
 | `--docs <file>` | none | Write Obsidian/Markdown API inventory and Mermaid diagram |
-| `--json` | off | Print machine-readable `PortalMapResult` JSON |
+| `--json` | off | Print machine-readable `PortalMapResult` JSON. `sampleResponseBodies` holds up to 8 answers of each endpoint, with passwords, tokens and other credential fields redacted |
 
 A part of a path that a script fills in, such as `/users/${id}`, becomes a `{{variable}}` in the
 collection. The command names these variables; give them values with `certapi run --var id=<value>` or an
