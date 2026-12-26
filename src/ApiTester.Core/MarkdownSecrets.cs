@@ -470,7 +470,8 @@ public static class MarkdownSecrets
         // The objects and arrays around this point, by name, with what that name makes of their values.
         var inside = new Stack<(string Path, bool Array, HiddenValues Hidden)>();
         string? next = null;                // the name of the value that comes next
-        int i = 0;
+        HiddenValues named = default;       // and what it makes of that value: looked up once, however many follow
+        int i = 0, unclosed = 0;            // no string that starts before here has an end on its line
         bool changed = false;
         while (i < text.Length)
         {
@@ -493,7 +494,7 @@ public static class MarkdownSecrets
                         inside.TryPeek(out var around);
                         // The path is for whoever asked for the names only: in a body of brackets it would fill the memory.
                         inside.Push((with is null ? "" : around.Path + next + (text[i] == '{' ? "." : "[]"),
-                            text[i] == '[', next is null ? around.Hidden : around.Hidden.In(next)));
+                            text[i] == '[', next is null ? around.Hidden : named));
                         next = null;
                         break;
                     case '}': case ']': inside.TryPop(out _); next = null; break;
@@ -502,12 +503,17 @@ public static class MarkdownSecrets
                 rebuilt.Append(text[i++]);
                 continue;
             }
-            int stringEnd = StringLiteralEnd(text, i);
+            int stringEnd = i < unclosed ? -1 : StringLiteralEnd(text, i);
+            if (stringEnd < 0 && i >= unclosed) unclosed = text.AsSpan(i).IndexOfAny('\r', '\n') is >= 0 and int rest ? i + rest : text.Length;
             int after = stringEnd < 0 ? text.Length : stringEnd + 1;
             while (after < text.Length && char.IsWhiteSpace(text[after])) after++;
             bool isKey = after < text.Length && text[after] == ':';
-            if (isKey) next = Unescape(text[(i + 1)..stringEnd]);
-            else if (Hide()) continue;
+            if (isKey)
+            {
+                next = Unescape(text[(i + 1)..stringEnd]);
+                named = (inside.TryPeek(out var holder) ? holder.Hidden : default).In(next);
+            }
+            else if (Hide(stringEnd)) continue;
             // A quote that ends nowhere is a stray one, not a string.
             int copied = isKey ? after + 1 : stringEnd < 0 ? i + 1 : stringEnd + 1;
             rebuilt.Append(text, i, copied - i);
@@ -516,14 +522,13 @@ public static class MarkdownSecrets
         return changed ? rebuilt.ToString() : text;
 
         // Replaces the string or number that starts here when the field it is in is a credential.
-        bool Hide()
+        bool Hide(int close)
         {
             inside.TryPeek(out var around);
-            if (!(next is null ? around.Array && around.Hidden.Here : around.Hidden.In(next).Here)) return false;
+            if (!(next is null ? around.Array && around.Hidden.Here : named.Here)) return false;
             int end = i + 1;
             if (text[i] == '"')
             {
-                int close = StringLiteralEnd(text, i);
                 // Cut off, or without its closing quote: the credential is what is left of the line.
                 end = close >= 0 ? close + 1 : text.IndexOfAny(['\r', '\n'], i) is >= 0 and int line ? line : text.Length;
                 string value = text[(i + 1)..(close >= 0 ? close : end)];
@@ -661,7 +666,9 @@ public static class MarkdownSecrets
 /// <summary>Which strings and numbers of a JSON text are credentials by the fields they are in.</summary>
 /// <param name="Here">Those of the field itself, in a list or not.</param>
 /// <param name="Below">Those of the fields of an object in it, unless their name says otherwise.</param>
-internal readonly record struct HiddenValues(bool Here, bool Below)
+/// <param name="Place">What the field holds in an OpenAPI document or a JSON schema, where a field that is
+/// named like a credential describes one.</param>
+internal readonly record struct HiddenValues(bool Here, bool Below, HiddenValues.Spec Place = HiddenValues.Spec.None)
 {
     public HiddenValues In(string field)
     {
