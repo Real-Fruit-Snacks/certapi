@@ -151,11 +151,11 @@ internal sealed class FolderSecrets
     }
 
     /// <summary>The stored values for <paramref name="count"/> places of this name. In the address of a schema the
-    /// name holds all that tells two of them apart, so their order says nothing.</summary>
+    /// name holds all that tells two of them apart, so their order says nothing, and one more than there were is new.</summary>
     private static List<string>? Of(Dictionary<string, List<string>> stored, string name, int count) =>
         !stored.TryGetValue(name, out var values) ? null
         : !MarkdownSecrets.IsInRef(name) ? InOrder(values, count)
-        : values.Distinct().Count() == 1 ? Enumerable.Repeat(values[0], count).ToList()
+        : values.Count >= count && values.Distinct().Count() == 1 ? values.GetRange(0, count)
         : null;
 
     /// <summary>The stored values for <paramref name="count"/> places of one name, or null when it cannot

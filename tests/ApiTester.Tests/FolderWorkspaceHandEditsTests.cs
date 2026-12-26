@@ -576,11 +576,36 @@ public sealed class FolderWorkspaceHandEditsTests : IDisposable
         Assert.Contains(state.SecretWarnings, w => w.Contains("collections/r.http (body)"));
     }
 
-    [Fact]
-    public void Two_fields_of_one_name_keep_their_order_whatever_the_name_holds()
+    /// <summary>A part goes by all its headers but the type: its place says nothing, and one more of the same is new.</summary>
+    [Theory]
+    [InlineData("a:MINE b:OTHER", "b:REDACTED a:REDACTED", "b:OTHER a:MINE")]
+    [InlineData("a:MINE", "b:REDACTED", "b:REDACTED")]
+    [InlineData("a:MINE", "b:REDACTED a:REDACTED", "b:REDACTED a:MINE")]
+    [InlineData("a:MINE", "a:REDACTED a:REDACTED", "a:REDACTED a:REDACTED")]
+    [InlineData("a:MINE a:MINE", "a:REDACTED", "a:MINE")]
+    [InlineData("a:MINE a:OTHER", "a:REDACTED", "a:REDACTED")]
+    public void The_password_of_a_schema_moves_with_its_part(string was, string now, string sent)
     {
-        const string body = """[{"name":"old","a\u0000":{"password":"FIRST"}},{"a\u0000":{"password":"SECOND"}}]""";
-        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "application/json", Body = body }));
+        const string file = "collections/r.http";
+        foreach (string header in new[] { "Content-Disposition: form-data; filename=\"{0}.json\"", "Content-Disposition: form-data; name=\"{0}\"", "Content-ID: <{0}>" })
+        {
+            string Body(string parts) => string.Concat(parts.Split(' ').Select(p => p.Split(':')).Select(p =>
+                "--B\n" + string.Format(header, p[0]) + "\nContent-Type: application/json\n\n{\"$ref\":\"s.json?sig=" + p[1] + "\"}\n")) + "--B--\n";
+            Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "multipart/form-data; boundary=B", Body = Body(was) }));
+            string saved = Read(file);
+            Write(file, saved[..saved.IndexOf("--B\n", StringComparison.Ordinal)] + Body(now));
+            var state = Load();
+            Assert.Equal(Body(sent), state.Collections.Single(n => n.Name == "r").Request!.Body!.TrimEnd() + "\n");
+            Assert.Equal(sent.Contains("REDACTED"), state.SecretWarnings.Any(w => w.Contains("collections/r.http (body)")));
+        }
+    }
+
+    [Theory]
+    [InlineData("application/json", """[{"name":"old","a\u0000":{"password":"FIRST"}},{"a\u0000":{"password":"SECOND"}}]""")]
+    [InlineData("application/x-www-form-urlencoded", "name=\"old\"&%00password=FIRST&%00password=SECOND")]
+    public void Two_fields_of_one_name_keep_their_order_whatever_the_name_holds(string type, string body)
+    {
+        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = type, Body = body }));
         Edit("collections/r.http", "\"old\"", "\"new\"");
         string sent = Request("r").Body!;
         Assert.True(sent.IndexOf("FIRST", StringComparison.Ordinal) is >= 0 and int first && first < sent.IndexOf("SECOND", StringComparison.Ordinal), sent);

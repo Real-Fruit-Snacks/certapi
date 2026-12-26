@@ -784,7 +784,7 @@ public sealed class McpDlpPolicy
             if (type?.TrimStart().StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) == true)
             {
                 string form = BodyBytes.ToLetters(body);
-                if (MarkdownSecrets.ReplaceParts(form, (_, own, value) => Letters(value, own ?? "text/plain"), head => Letters(head, "text/plain")) is { } parts)
+                if (MarkdownSecrets.ReplaceParts(form, (_, own, _, value) => Letters(value, own ?? "text/plain"), head => Letters(head, "text/plain")) is { } parts)
                     return parts == form ? body : BodyBytes.FromLetters(parts);
             }
 

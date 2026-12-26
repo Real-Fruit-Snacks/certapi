@@ -284,7 +284,7 @@ public static class MarkdownSecrets
                 string kept = value[value.TrimEnd().Length..];   // a trailing line break stays
                 if (IsSecretField(name) && value.Trim().Length > 0 && !IsVariableReference(value))
                 {
-                    pairs[i] = pairs[i][..eq] + "=" + (with?.Invoke(name, value[..^kept.Length]) ?? StandIn) + kept;
+                    pairs[i] = pairs[i][..eq] + "=" + (with?.Invoke(Step(name), value[..^kept.Length]) ?? StandIn) + kept;
                     changed = true;
                 }
             }
@@ -310,10 +310,9 @@ public static class MarkdownSecrets
     /// the text of every other part treated as a body of its own; null when the text has no boundary.</summary>
     private static string? ReplaceInParts(string text, Func<string, string, string>? with, int depth, bool asWritten, bool cut)
     {
-        int unnamed = 0;
-        return ReplaceParts(text, (name, type, value) =>
-            name is null || !IsSecretField(name) ? Part(value, type ?? "text/plain", name is null ? $"-{++unnamed}" : Step(name))
-            : value.Trim().Length == 0 || IsVariableReference(value) ? value : with?.Invoke(name, value) ?? StandIn);
+        return ReplaceParts(text, (name, type, headers, value) =>
+            name is null || !IsSecretField(name) ? Part(value, type ?? "text/plain", Step(headers))
+            : value.Trim().Length == 0 || IsVariableReference(value) ? value : with?.Invoke(Step(name), value) ?? StandIn);
 
         // A file in UTF-16, as Windows PowerShell writes one, is still its bytes here, one to a character.
         string Part(string value, string type, string place) =>
@@ -323,9 +322,9 @@ public static class MarkdownSecrets
     }
 
     /// <summary>A multipart body with every part replaced by what <paramref name="part"/> makes of its name,
-    /// its type and its content; null when the text has no boundary. A file has no name.</summary>
+    /// its type, its other headers and its content; null when the text has no boundary. A file has no name.</summary>
     /// <param name="between">The same for the text between two contents: the boundary and the headers of a part.</param>
-    internal static string? ReplaceParts(string text, Func<string?, string?, string, string> part, Func<string, string>? between = null)
+    internal static string? ReplaceParts(string text, Func<string?, string?, string, string, string> part, Func<string, string>? between = null)
     {
         // Its first line that starts with "--" is the boundary, whatever became of the Content-Type.
         int at = text.StartsWith("--", StringComparison.Ordinal) ? 0 : text.IndexOf("\n--", StringComparison.Ordinal) + 1;
@@ -338,6 +337,7 @@ public static class MarkdownSecrets
         while (true)
         {
             string? name = null, type = null;
+            string headers = "";
             bool file = false;
             int line = NextLine(text, at);
             for (; line < text.Length; line = NextLine(text, line))
@@ -345,6 +345,7 @@ public static class MarkdownSecrets
                 string header = text[line..LineEnd(text, line)].Trim();
                 if (header.Length == 0) break;
                 if (header.StartsWith("Content-Type:", StringComparison.OrdinalIgnoreCase)) type = header[13..].Trim();
+                else headers += header + "\n";
                 if (!header.StartsWith("Content-Disposition:", StringComparison.OrdinalIgnoreCase)) continue;
                 name = Parameter(header, "name");
                 file = Parameter(header, "filename") is not null;
@@ -355,7 +356,7 @@ public static class MarkdownSecrets
             int end = next < 0 ? text.Length : Math.Max(next, content);
             if (end > content && text[end - 1] == '\r') end--;
             string value = text[content..end];
-            rebuilt.Append(Between(text[copied..content])).Append(part(file ? null : name, type, value));
+            rebuilt.Append(Between(text[copied..content])).Append(part(file ? null : name, type, headers, value));
             copied = end;
             if (next < 0) break;
             at = next + 1;
