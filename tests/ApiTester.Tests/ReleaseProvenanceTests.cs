@@ -218,6 +218,16 @@ public class ReleaseProvenanceTests
     }
 
     [Fact]
+    public void A_sound_statement_counts_after_one_without_a_signature()
+    {
+        var answer = System.Text.Json.Nodes.JsonNode.Parse(Signer.Answer(Files))!;
+        var unsigned = answer["attestations"]![0]!.DeepClone();
+        unsigned["bundle"]!["dsseEnvelope"]!["signatures"] = new System.Text.Json.Nodes.JsonArray();
+        answer["attestations"]!.AsArray().Insert(0, unsigned);
+        Assert.True(Covers(answer.ToJsonString()));
+    }
+
+    [Fact]
     public async Task A_statement_GitHub_does_not_send_matters_only_when_no_other_counts()
     {
         var outage = new ReleaseUpdateException(ReleaseProblem.Unreachable, "503");

@@ -101,7 +101,8 @@ public static class ReleaseProvenance
     }
 
     private static bool IsMalformed(Exception ex) =>
-        ex is JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException or FormatException or CryptographicException or AsnContentException;
+        ex is JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException or FormatException or CryptographicException or AsnContentException
+            or IndexOutOfRangeException;   // a list of signatures with none in it
 
     /// <summary>The bundle's statement, or null when a release workflow did not sign it.</summary>
     private static byte[]? SignedStatement(JsonElement bundle, X509Certificate2Collection authorities)
