@@ -4022,10 +4022,12 @@ keys, mutations, or data exfiltration**:
   `Cookie`, `Set-Cookie`, JWTs, SSNs, Luhn-valid payment cards, emails, and custom linear-time
   `NonBacktracking` regex matches across every tool response, resource, prompt, completion, and log
   notification before JSON-RPC output or response caching. JSON numbers are checked for cards and
-  custom patterns too; one that matches becomes the marker text. A body is looked
-  through as the text it is, also one in another charset, one that is compressed, and each file in a form.
-  Its bytes stay as they were when nothing is found. A body that certapi cannot read as text is left out,
-  and a note says why; one of a picture, sound, video, font, PDF or ZIP type is returned. A pattern that takes more than a second withholds the answer.
+  custom patterns too; one that matches becomes the marker text. A body is unpacked
+  and read as the text it is, in whatever charset and form part by form part. Credentials go first, then
+  what the patterns match. Its bytes stay as they were when nothing is found. A body is left out, and a note
+  says so, when part of it cannot be read as text, when it unpacks to more than `--max-body`, or when a
+  `--redact-regex` would need a charset that certapi does not know. One of a picture, sound, video, font,
+  PDF or ZIP type is returned as it came. A pattern that takes more than a second withholds the answer.
 - **Context distillation (`--summarize-above <size>`)** — Stores valid non-truncated JSON bodies larger
   than `<size>` (after DLP redaction) in a bounded per-session LRU cache (16 entries / 32 MiB max) and
   returns a compact schema summary + handle queryable via `query_response`. A body whose summary would not
@@ -6997,8 +6999,8 @@ secrets: where the folder leaves one out, your own value is kept, and the comman
 did that for. If a request with a secret of yours now goes to another host, also because a variable in
 its address changed, a warning says so; the same when it now accepts any server certificate or uses
 another proxy. That goes for a request or an environment that only the folder has as well, and for a
-client certificate and a variable of your system (`{{env:NAME}}`). What was never sent before gives no
-warning. `--replace` throws your collections, chains, and environments away first.
+client certificate and a variable of your system (`{{env:NAME}}`), if one of your requests sent it before.
+A secret that your workspace holds is named even if nothing has sent it yet. `--replace` throws your collections, chains, and environments away first.
 
 Server certificates that the folder [pins](21-CLI-Reference.md#trust) and you do not are named and left
 out, because a pin makes certapi trust that certificate. If you trust them too, import with

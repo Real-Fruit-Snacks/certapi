@@ -63,8 +63,8 @@ secrets: where the folder leaves one out, your own value is kept, and the comman
 did that for. If a request with a secret of yours now goes to another host, also because a variable in
 its address changed, a warning says so; the same when it now accepts any server certificate or uses
 another proxy. That goes for a request or an environment that only the folder has as well, and for a
-client certificate and a variable of your system (`{{env:NAME}}`). What was never sent before gives no
-warning. `--replace` throws your collections, chains, and environments away first.
+client certificate and a variable of your system (`{{env:NAME}}`), if one of your requests sent it before.
+A secret that your workspace holds is named even if nothing has sent it yet. `--replace` throws your collections, chains, and environments away first.
 
 Server certificates that the folder [pins](21-CLI-Reference.md#trust) and you do not are named and left
 out, because a pin makes certapi trust that certificate. If you trust them too, import with
