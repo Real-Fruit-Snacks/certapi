@@ -116,4 +116,16 @@ public sealed class TuiSavedRequestTests
         var wb = Picked("orders", new RequestModel { Method = "GET", BaseUrl = "http://127.0.0.1:9", Path = "/", CertThumbprint = "BB" }, ("cert", "CN=saved", "BB"));
         Assert.Contains("CN=saved", new TuiCommand.Sender(Services(folder), With(), insecure: false, null).Refusal(wb));
     }
+
+    [Fact]
+    public void Two_with_the_same_name_are_both_there()
+    {
+        CollectionNode Saved(string host) => new() { Name = "Login", Request = new RequestModel { Method = "GET", BaseUrl = $"https://{host}", Path = "/login" } };
+        var wb = new TuiWorkbench();
+        TuiCommand.AddSaved(wb, [new CollectionNode { Name = "api", IsFolder = true, Children = [Saved("one.test"), Saved("two.test")] }]);
+
+        Assert.Equal([("api/Login", "https://one.test/login"), ("api/Login (2)", "https://two.test/login")], wb.PickerItems.Select(i => (i.Label, i.Value)));
+        Assert.Equal("https://one.test", wb.SavedRequests["api/Login"].BaseUrl);
+        Assert.Equal("https://two.test", wb.SavedRequests["api/Login (2)"].BaseUrl);
+    }
 }
