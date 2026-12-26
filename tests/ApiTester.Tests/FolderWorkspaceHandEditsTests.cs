@@ -493,6 +493,32 @@ public sealed class FolderWorkspaceHandEditsTests : IDisposable
         Turns(List(b, """{"$ref":"https://svc:TYPED@a.test/s.json"}"""), text: Bare(List(b)).Replace("]", """,{"$ref":"https://svc:TYPED@a.test/s.json"}]"""));
     }
 
+    /// <summary>What a variable stands for is somewhere else, and so is the site that a short address belongs to.</summary>
+    [Theory]
+    [InlineData("{{prod}}/s.json?sig=MINE", "{{dev}}/s.json?sig=REDACTED")]
+    [InlineData("https://svc:MINE@{{prod}}/s.json", "https://svc:REDACTED@{{dev}}/s.json")]
+    [InlineData("a/s.json?sig=MINE", "b/s.json?sig=REDACTED")]
+    [InlineData("https:\\/\\/svc:MINE@x.test\\/\\ud83d", null)]
+    public void A_schema_at_a_site_that_nobody_can_tell_gets_its_password_back_as_it_was(string was, string? other)
+    {
+        const string file = "collections/r.http";
+        static string Body(string name, string place) => $$$"""{"name":"{{{name}}}","a":{"$ref":"{{{place}}}"}}""";
+        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "application/json", Body = Body("old", was) }));
+        Assert.DoesNotContain("MINE", TrackedText());
+        Assert.Equal(Body("old", was), Request("r").Body);
+
+        Edit(file, "\"old\"", "\"new\"");
+        var state = Load();
+        Assert.Contains(was, state.Collections.Single(n => n.Name == "r").Request!.Body);
+        Assert.Empty(state.SecretWarnings);
+        if (other is null) return;
+
+        Edit(file, was.Replace("MINE", "REDACTED"), other);
+        state = Load();
+        Assert.Contains(other, state.Collections.Single(n => n.Name == "r").Request!.Body);
+        Assert.Contains(state.SecretWarnings, w => w.Contains("collections/r.http (body)"));
+    }
+
     [Fact]
     public void A_variable_in_the_address_of_a_schema_stays_in_the_file()
     {

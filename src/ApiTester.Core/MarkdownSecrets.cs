@@ -569,11 +569,20 @@ public static class MarkdownSecrets
             int end = close < 0 ? unclosed : close;
             string raw = text[(i + 1)..end];
             int whole = close < 0 ? WholeEscapes(raw) : raw.Length;
-            string place = Unescape(raw[..whole]), safe = ReplaceInRef(place, inside.TryPeek(out var around) ? around.Path + next : "", with);
-            if (safe == place) return false;
-            rebuilt.Append('"').Append(System.Text.Json.JsonEncodedText.Encode(safe, RedactedJsonOptions.Encoder)).Append(raw, whole, raw.Length - whole);
+            string path = inside.TryPeek(out var around) ? around.Path + next : "";
+            string? place = Read(raw[..whole]);
+            // One that can't be read, such as one with half an emoji, is hidden whole when it can hold a credential.
+            if (place is null ? raw.AsSpan().ContainsAny('@', '=') || raw.Contains("\\u00", StringComparison.Ordinal) : place == StandIn)
+                rebuilt.Append(with?.Invoke(path + RefMark + RefMark, text[i..(close < 0 ? end : end + 1)]) ?? "\"" + StandIn + "\"");
+            else
+            {
+                if (place is null) return false;
+                string safe = ReplaceInRef(place, path, with);
+                if (safe == place) return false;
+                rebuilt.Append('"').Append(System.Text.Json.JsonEncodedText.Encode(safe, RedactedJsonOptions.Encoder)).Append(raw, whole, raw.Length - whole);
+                if (close >= 0) rebuilt.Append('"');
+            }
             i = close < 0 ? end : end + 1;
-            if (close >= 0) rebuilt.Append('"');
             return changed = true;
         }
 
@@ -599,16 +608,18 @@ public static class MarkdownSecrets
         }
 
         // "password" is the key password.
-        static string Unescape(string raw)
+        static string Unescape(string raw) => Read(raw) ?? raw;
+
+        static string? Read(string raw)
         {
             if (!raw.Contains('\\')) return raw;
             try
             {
                 using var doc = System.Text.Json.JsonDocument.Parse("\"" + raw + "\"");
-                return doc.RootElement.GetString() ?? raw;
+                return doc.RootElement.GetString();
             }
             // The second one is for half of a surrogate pair.
-            catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException) { return raw; }
+            catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException) { return null; }
         }
     }
 
@@ -629,7 +640,8 @@ public static class MarkdownSecrets
         string shown = ReplaceInUrl(url, (_, value) => IsVariableReference(value) ? value : StandIn);
         if (with is not null)
         {
-            int host = shown.IndexOf("://", StringComparison.Ordinal), end = host < 0 ? 0 : shown.IndexOfAny(['/', '?', '#'], host + 3);
+            // Nobody can tell the site of an address that starts with a variable: then only the same address will do.
+            int host = shown.IndexOf("://", StringComparison.Ordinal), end = host < 0 ? -1 : shown.IndexOfAny(['/', '?', '#'], host + 3);
             string site = end < 0 ? shown : shown[..end], whole = shown;
             shown = ReplaceInUrl(url, (name, value) => IsVariableReference(value) ? value : with(string.Join(RefMark, path, site, name, whole), value));
         }
