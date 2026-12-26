@@ -22,7 +22,7 @@ public static class SignalRCommand
         bool quiet = args.Flag("-q", "--quiet");
         string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
         bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         bool noAutoToken = args.Flag("--no-auto-token");
         int? count = PositiveInt(args.Value("--count"), "--count");
         int? seconds = PositiveInt(args.Value("--seconds"), "--seconds");

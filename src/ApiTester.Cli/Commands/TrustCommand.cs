@@ -15,7 +15,7 @@ public static class TrustCommand
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         bool json = args.Flag("--json");
         string? thumbprint = args.Value("--thumbprint");
         string? fromUrl = args.Value("--from-url");

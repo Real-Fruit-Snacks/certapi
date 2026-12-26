@@ -106,7 +106,7 @@ public static partial class ServeCommand
             if (token is not null && token.Trim().Length == 0)
                 throw new CliUsageException("--token needs a value: an empty token would let any caller in.");
             timeoutRaw = args.Value("--timeout") ?? sp?.Timeout?.ToString();
-            workspace = args.Value("--workspace");
+            workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
             quiet = args.Flag("-q", "--quiet");
             upstreamSpecs = args.Values("--upstream");
             routesFiles = args.Values("--routes");

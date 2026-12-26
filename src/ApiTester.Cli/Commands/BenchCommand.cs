@@ -57,7 +57,7 @@ public static class BenchCommand
         string? envName = args.Value("--env");
         var varOverrides = args.Values("--var");
         bool strictVars = args.Flag("--strict-vars");
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         string? methodOpt = args.Value("-X", "--method");
         MethodOption.Require(methodOpt, "-X/--method");
         var headers = args.Values("-H", "--header");
