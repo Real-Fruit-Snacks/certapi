@@ -40,7 +40,8 @@ headers a script would be able to read.
                           unescaped dot), plain http, localhost dev origins (for public
                           targets), missing Vary: Origin, and preflight reflection, each
                           graded by what it can read. Only GET and OPTIONS are sent.
-                          Exit 1 on a high or medium finding
+                          Exit 1 on a high or medium finding, or when a request got
+                          no answer
   --preflight-without-cert  Send the preflight without the client certificate, as the
                           Fetch standard does: a server that demands one in the TLS
                           handshake then refuses the preflight before CORS is reached
@@ -52,7 +53,8 @@ headers a script would be able to read.
   --max-age <seconds>     Preflight Access-Control-Max-Age used in --suggest (default 600)
   --diff <other-url>      Compare the CORS policy of <url> against <other-url> for every
                           --origin and -X combination (e.g. staging vs production).
-                          Exit 0 when identical, 1 when they differ
+                          Exit 0 when identical, 1 when they differ or a side gave
+                          no answer
   --from-har <file>       Check every cross-origin request in a browser capture instead
                           of a URL: the recorded preflight and response of each request
                           that carried an Origin, judged as the browser judged them
