@@ -150,6 +150,15 @@ public sealed class HarContent
 
     /// <summary>Why the body is not in the archive, when it is not (HAR 1.2's own comment field).</summary>
     public string? Comment { get; set; }
+
+    /// <summary>A recorded answer: text when reading it back gives the same bytes, base64 otherwise. A reader
+    /// writes text in the charset that the type names, which is not always the one the body is in.</summary>
+    internal static HarContent From(byte[] body, string? contentType)
+    {
+        string text = System.Text.Encoding.UTF8.GetString(body);
+        bool same = !text.Contains('\uFFFD') && ResponseCharset.FromText(text, contentType).AsSpan().SequenceEqual(body);
+        return new HarContent { Size = body.LongLength, MimeType = contentType ?? "", Text = same ? text : Convert.ToBase64String(body), Encoding = same ? null : "base64" };
+    }
 }
 
 public sealed class HarTimings
