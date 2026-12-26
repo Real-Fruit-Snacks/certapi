@@ -63,7 +63,7 @@ public sealed class CurlRetryOptionsTests
             await StreamsKit.HeadAsync(stream, ct);
             Interlocked.Increment(ref asked);
             await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nSTART"u8.ToArray(), ct);
-            if (!brokenOff) await Task.Delay(Timeout.Infinite, ct);
+            await Task.Delay(brokenOff ? 500 : Timeout.Infinite, ct);   // long enough for the start to be written
         });
         using var client = new ApiClient();
         using var sink = new MemoryStream();
@@ -72,7 +72,7 @@ public sealed class CurlRetryOptionsTests
             null, new TransportOptions { Retries = 2, RetryDelay = TimeSpan.FromMilliseconds(1), RetryOnTransportError = true, Proxy = ProxyMode.None });
 
         Assert.NotNull(answer.Error);
-        Assert.StartsWith(Encoding.ASCII.GetString(sink.ToArray()), "START");
+        Assert.StartsWith("START", Encoding.ASCII.GetString(sink.ToArray()));
         Assert.Equal(1, asked);
     }
 }
