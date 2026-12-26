@@ -20,7 +20,8 @@ lets a request to `https://{{host}}/v1/things` with header `X-Api-Key: {{apiKey}
 **Prod** environment retargets it without touching the request.
 
 A saved request whose method is not an HTTP method once its variables are filled in is not sent, and the
-message says so. `--safe-mode` judges the filled-in method: `certapi run` reports a request that would write
+message says so. A method of your own, one that no standard defines, has to be written out: from a variable it
+would be a word that certapi can't tell from a secret. `--safe-mode` judges the filled-in method: `certapi run` reports a request that would write
 as failed and still sends the others.
 
 ## Creating and editing environments
