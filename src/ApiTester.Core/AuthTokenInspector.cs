@@ -316,15 +316,25 @@ public static class AuthTokenInspector
         if (info.Audiences.Count > 0) fields.Add(new("aud", string.Join(", ", info.Audiences)));
         if (info.Scopes.Count > 0) fields.Add(new("scope", string.Join(" ", info.Scopes)));
         if (info.Roles.Count > 0) fields.Add(new("roles", string.Join(", ", info.Roles)));
-        if (info.IssuedAtUtc is { } iat) fields.Add(new("iat", iat.ToString("O", CultureInfo.InvariantCulture)));
-        if (info.NotBeforeUtc is { } nbf) fields.Add(new("nbf", nbf.ToString("O", CultureInfo.InvariantCulture)));
-        if (info.ExpiresUtc is { } exp) fields.Add(new("exp", exp.ToString("O", CultureInfo.InvariantCulture)));
+        var warnings = new List<string>();
+        AddTime("iat", info.IssuedAtUtc);
+        AddTime("nbf", info.NotBeforeUtc);
+        AddTime("exp", info.ExpiresUtc);
         if (!string.IsNullOrEmpty(info.JwtId)) fields.Add(new("jti", info.JwtId));
 
-        var warnings = new List<string>();
+        void AddTime(string claim, DateTimeOffset? time)
+        {
+            if (time is { } t) fields.Add(new(claim, t.ToString("O", CultureInfo.InvariantCulture)));
+            else if (JwtInspector.UnreadableTime(info, claim) is { } problem)
+            {
+                fields.Add(new(claim, info.Claims[claim]));
+                warnings.Add($"JWT '{claim}' {problem}.");
+            }
+        }
+
         if (string.Equals(info.Algorithm, "none", StringComparison.OrdinalIgnoreCase))
             warnings.Add("JWT declares alg=none (unsigned token).");
-        if (info.ExpiresUtc is null)
+        if (!info.Claims.ContainsKey("exp"))
             warnings.Add("JWT has no 'exp' expiration claim.");
         else if (info.IsExpired())
             warnings.Add($"JWT is expired (exp={info.ExpiresUtc:yyyy-MM-dd HH:mm:ss} UTC).");
