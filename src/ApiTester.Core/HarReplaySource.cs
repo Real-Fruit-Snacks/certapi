@@ -331,9 +331,9 @@ internal static class RecordedBody
                 var status = decoder.Decompress(body.AsSpan(at), chunk, out int consumed, out int written);
                 at += consumed;
                 decoded?.Write(chunk, 0, written);
-                if (status == OperationStatus.Done) return at == body.Length;
-                if (status != OperationStatus.DestinationTooSmall) return false;
+                if (status == OperationStatus.Done ? at != body.Length : status != OperationStatus.DestinationTooSmall) return false;
                 if ((total += written) > most) return decoded is null;
+                if (status == OperationStatus.Done) return true;
             }
         }
         finally { decoder.Dispose(); }
