@@ -752,14 +752,50 @@ public sealed class McpDlpPolicy
         return ScrubText(raw);
     }
 
-    /// <summary>The body of an answer without its credentials and personal data, in the charset it came in.
-    /// Once it is base64, or a form among the strings of a result, not all of them are found.</summary>
-    /// <param name="unread">Whether the body may hold some and is nothing that can be read here.</param>
-    internal byte[] RedactBody(ApiResponse answer, out bool unread)
+    /// <summary>The answer without the credentials and personal data in its body, which is then in the charset it
+    /// came in but not compressed; the same answer when there are none, and null when the body may hold some and
+    /// is nothing that can be read here. Once it is base64, or a form among the strings of a result, not all of
+    /// them are found.</summary>
+    /// <param name="hidden">Whether something was replaced or left out.</param>
+    internal ApiResponse? RedactBody(ApiResponse answer, out bool hidden)
     {
-        var found = RecordedBody.Uncover(answer.Body, RecordedBody.EncodingOf(answer.Headers), answer.ContentType);
-        unread = found.Unread is not null || (!RecordedBody.IsMedia(answer.ContentType) && !BodyBytes.IsRead(found.Body, answer.ContentType));
-        return CassetteArchive.RedactBytes(BodyBytes.Redact(found.Body, answer.ContentType, ScrubStringOrNestedJson), answer.ContentType);
+        var found = RecordedBody.Uncover(answer.Body, RecordedBody.EncodingOf(answer.Headers), answer.ContentType, keep: false);
+        hidden = true;
+        bool unread = found.Unread is not null;
+        byte[] body = Scrub(found.Body, answer.ContentType, 0);
+        if (unread) return null;
+        body = CassetteArchive.RedactBytes(body, answer.ContentType);
+        hidden = !ReferenceEquals(body, found.Body);
+        return !hidden ? answer : found.Plain
+            ? answer with { Body = body, Headers = [.. answer.Headers.Where(h => !h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase))] }
+            : answer with { Body = body };
+
+        // The patterns see the text as it reads. Those for personal data are ASCII, and find it in any
+        // charset that has ASCII letters for ASCII letters; one that was typed in can be about any character.
+        byte[] Scrub(byte[] body, string? type, int depth)
+        {
+            // Each part of a form can be in a charset of its own.
+            if (type?.TrimStart().StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                string form = BodyBytes.ToLetters(body);
+                // Nobody nests parts this deep but to exhaust the stack.
+                if (depth > 16) unread = true;
+                else if (MarkdownSecrets.ReplaceParts(form, (_, own, value) => Letters(value, own ?? "text/plain", depth + 1), head => Letters(head, "text/plain", 0)) is { } parts)
+                    return parts == form ? body : BodyBytes.FromLetters(parts);
+            }
+            if (!BodyBytes.IsKnown(body, type))
+            {
+                if (ResponseCharset.IsOneByte(type))
+                {
+                    string text = Encoding.UTF8.GetString(ResponseCharset.ToUtf8(body, type)), scrubbed = ScrubStringOrNestedJson(text);
+                    return scrubbed == text ? body : ResponseCharset.FromText(scrubbed, type);
+                }
+                if (!RecordedBody.IsMedia(type) && (_customRegexes.Count > 0 || body.AsSpan().Contains((byte)0) || !BodyBytes.IsRead(body, type))) unread = true;
+            }
+            return BodyBytes.Redact(body, type, ScrubStringOrNestedJson);
+        }
+
+        string Letters(string part, string type, int depth) => BodyBytes.ToLetters(Scrub(BodyBytes.FromLetters(part), type, depth));
     }
 
     public string ScrubText(string text) => ScrubText(text, byName: true);

@@ -112,24 +112,33 @@ public sealed class McpAuditLogGapsTests
 
     /// <summary>A pattern that takes too long over an answer: the call was made, so it is in the log, and the
     /// answer nobody could look through is not handed over.</summary>
-    [Fact]
-    public async Task An_answer_that_cannot_be_redacted_in_time_is_withheld_and_logged()
+    [Theory]
+    [InlineData("send_request", 2_000_000, 1)]
+    [InlineData("run_saved", 1, 1_000_000)]   // the body is done in time, and the whole answer with what was expected is not
+    public async Task An_answer_that_cannot_be_redacted_in_time_is_withheld_and_logged(string name, int body, int expected)
     {
-        await using var server = new RawHttpServer(_ => RawHttpServer.Response(200, "OK", "synthetic answer " + new string('a', 2_000_000), "Content-Type: text/plain"));
+        await using var server = new RawHttpServer(_ => RawHttpServer.Response(200, "OK", "synthetic answer " + new string('a', body), "Content-Type: text/plain"));
         using var folder = new CliFolder();
+        folder.Save(("one", new RequestModel
+        {
+            Method = "POST", BaseUrl = server.BaseUrl, Path = "/x",
+            Assertions = [new() { Target = AssertTarget.BodyText, Op = AssertOp.Equals, Value = new string('a', expected) }]
+        }));
         string log = folder.File("audit.jsonl");
-        var tool = McpCommand.BuildFull(null, new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 10, includeLocalMachine: false, workspace: null, noAutoToken: true,
-            new CliServices { WorkingDirectory = folder.File(""), LiveStatePath = folder.Workspace, UserConfigPath = null, ListCertificates = _ => [] },
+        var tool = McpCommand.BuildFull(null, new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 10, includeLocalMachine: false, folder.Workspace, noAutoToken: true,
+            new CliServices { WorkingDirectory = folder.File(""), LiveStatePath = folder.File("live.json"), UserConfigPath = null, ListCertificates = _ => [] },
             TextWriter.Null, new TransportOverrides(), notifier: null, auditLog: McpAuditLog.Open(log),
-            dlpPolicy: McpDlpPolicy.Create(new McpDlpOptions { RedactRegexPatterns = ["a+b"], RedactWithin = TimeSpan.FromTicks(1) })).Tools.Single(t => t.Name == "send_request");
+            dlpPolicy: McpDlpPolicy.Create(new McpDlpOptions { RedactRegexPatterns = ["a+b"], RedactWithin = TimeSpan.FromTicks(1) })).Tools.Single(t => t.Name == name);
 
-        using var arguments = JsonDocument.Parse($$"""{"method":"POST","url":"{{server.BaseUrl}}/x"}""");
+        using var arguments = JsonDocument.Parse(name == "run_saved" ? """{"path":"one"}""" : $$"""{"method":"POST","url":"{{server.BaseUrl}}/x"}""");
         var result = tool.Handler(arguments.RootElement);
 
         Assert.Single(server.Requests);
         Assert.True(result.IsError);
         Assert.DoesNotContain("synthetic answer", result.Json);
         Assert.Contains("Do not repeat the call", result.Json);
-        Assert.Contains("send_request", Assert.Single(Entries(log)).GetRawText());
+        string entry = Assert.Single(Entries(log)).GetRawText();
+        Assert.Contains(name, entry);
+        Assert.Contains("\"redacted\":true", entry);
     }
 }

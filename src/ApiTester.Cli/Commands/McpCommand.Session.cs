@@ -145,7 +145,7 @@ public static partial class McpCommand
             ToolResult tr;
             try { tr = raw.Handler(a); }
             catch (OperationCanceledException) { tr = Err("cancelled"); }
-            catch (RegexMatchTimeoutException) { tr = Withheld(); }
+            catch (RegexMatchTimeoutException) { (tr, telemetry.Redacted) = (Withheld(), true); }
             catch (Exception ex) { tr = Err(ex.Message); }
             finally { callTelemetry.Value = null; }
             sw.Stop();
@@ -400,9 +400,10 @@ public static partial class McpCommand
         private string Envelope(ApiResponse response, IReadOnlyList<string> notes)
         {
             if (!dlp.HasRedaction || response.Error is not null) return SendCommand.BuildEnvelope(response, includeBody: true, notes);
-            byte[] shown = dlp.RedactBody(response, out bool unread);
-            if (unread) notes = [.. notes, "the body is not text certapi can read: credentials and personal data in it, if any, are not hidden"];
-            return SendCommand.BuildEnvelope(response, includeBody: true, notes, shown: shown);
+            var shown = dlp.RedactBody(response, out bool hidden);
+            if (hidden && callTelemetry.Value is { } t) t.Redacted = true;
+            if (shown is null) notes = [.. notes, "the body is not text certapi can read, so it is left out: credentials and personal data in it could not be looked for"];
+            return SendCommand.BuildEnvelope(response, includeBody: shown is not null, notes, shown: shown?.Body);
         }
     }
 }
