@@ -87,12 +87,13 @@ public static class TokenService
 
         // Only JSON objects can contain token fields — skip arrays and non-JSON payloads without
         // paying JsonDocument.Parse (up to 2 MB) on every response.
+        body = ResponseCharset.ToUtf8(body, contentType);
         int i = 0;
         while (i < body.Length && body[i] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n') i++;
         if (i >= body.Length || body[i] != (byte)'{') return default;
 
         JsonDocument doc;
-        try { doc = JsonDocument.Parse(body); }
+        try { doc = Utf8Json.Parse(body); }
         catch (JsonException) { return default; }
 
         using (doc)

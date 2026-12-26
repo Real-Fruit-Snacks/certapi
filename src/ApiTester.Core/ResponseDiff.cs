@@ -225,8 +225,11 @@ public static class ResponseDiff
     private static IReadOnlyList<BodyDiff> CompareBodies(
         ResponseSnapshot baseline, ResponseSnapshot actual, DiffOptions options)
     {
-        byte[] before = baseline.Body ?? Array.Empty<byte>();
-        byte[] after = actual.Body ?? Array.Empty<byte>();
+        byte[] before = Text(baseline), after = Text(actual);
+
+        // A recording keeps text in UTF-8, whatever charset the type names.
+        static byte[] Text(ResponseSnapshot from) =>
+            from.Body is not { } body ? [] : Utf8.IsValid(body) && !body.AsSpan().Contains((byte)0) ? body : ResponseCharset.ToUtf8(body, from.ContentType);
 
         // Byte-identical bodies can never differ under JSON, text, or binary comparison.
         if (before.AsSpan().SequenceEqual(after)) return Array.Empty<BodyDiff>();
@@ -319,7 +322,8 @@ public static class ResponseDiff
     /// JSON — comparing "nothing" structurally would invent a difference that isn't there.</summary>
     private static JsonDocument? TryParseJson(byte[] body)
     {
-        if (body.Length == 0) return null;
+        // Two bytes that are no UTF-8 read the same, and are not.
+        if (body.Length == 0 || !Utf8.IsValid(body)) return null;
         var mem = Utf8Json.Body(body);
         var span = mem.Span;
         int i = 0;

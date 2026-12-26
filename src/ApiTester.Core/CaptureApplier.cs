@@ -34,7 +34,7 @@ public static class CaptureApplier
                     if (!jsonAttempted)
                     {
                         jsonAttempted = true;
-                        try { parsedJson = JsonDocument.Parse(Utf8Json.Body(ResponseCharset.ToUtf8(body, contentType))); }
+                        try { parsedJson = Utf8Json.Parse(ResponseCharset.ToUtf8(body, contentType)); }
                         catch (JsonException) { parsedJson = null; }
                     }
                     extracted = parsedJson is null

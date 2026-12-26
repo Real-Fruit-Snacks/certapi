@@ -806,7 +806,7 @@ public static class EnvironmentDriftRunner
                 {
                     try
                     {
-                        using var bodyDoc = JsonDocument.Parse(right.Body);
+                        using var bodyDoc = Utf8Json.Parse(ResponseCharset.ToUtf8(right.Body, right.ContentType));
                         if (JsonSchemaCheck.FirstError(new OpenApiSchemas(schemaRoot).Standalone(expectedSchema), bodyDoc.RootElement) is { } err)
                         {
                             AddFinding(DriftSeverity.Breaking, "openapi-schema",
