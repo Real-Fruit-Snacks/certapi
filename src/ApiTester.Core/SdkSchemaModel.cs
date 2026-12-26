@@ -350,6 +350,13 @@ public static class SdkSchemaModel
             }
 
             string method = string.IsNullOrWhiteSpace(entry.Method) ? "GET" : entry.Method.Trim().ToUpperInvariant();
+            // CONNECT opens a tunnel, and fetch refuses the other two.
+            if (!RawHttp2BenchWorker.IsHttpToken(method) || method is "CONNECT" or "TRACE" or "TRACK")
+            {
+                string left = $"{method} {path} is not in the client: certapi writes no call for that method";
+                if (!schema.Warnings.Contains(left)) schema.Warnings.Add(left);
+                continue;
+            }
             string key = $"{method} {origin}{path}";
             if (!opsByKey.TryGetValue(key, out var op))
             {
