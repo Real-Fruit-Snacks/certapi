@@ -140,6 +140,9 @@ public sealed class Args
     /// <summary>Whether <paramref name="option"/>, short or long, is followed by a value.</summary>
     internal bool TakesValue(string option) => option.Length == 2 ? BundleValued.Contains(option[1]) : LongTakesValue(option);
 
+    /// <summary>Whether the last word has its value with it, as -XPOST and --name=value do.</summary>
+    internal bool EndsWithValue => _attached.Contains(_tokens.Length - 1);
+
     /// <summary>Where options can be: everything after a bare "--" is positional, whatever it looks like.</summary>
     private int OptionEnd => Math.Min(_tokens.Length, _literalFrom);
     private readonly HashSet<string> _seen = new(StringComparer.OrdinalIgnoreCase);
