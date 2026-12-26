@@ -33,7 +33,7 @@ Issues and pull requests are welcome. This is a one-maintainer project, so small
 2. Run **CI**, **Links** and **Stage release** (`release.yml`) from `main` while that is its newest commit. **Stage release** checks the .NET runtime version, runs the tests, builds the release files with `scripts/package-release.ps1` and attests their checksums. It has read-only access to repository contents, and it refuses any other branch, because `certapi update` installs only files that were attested from `main`.
 3. Download the `certapi-release` artifact. Verify `SHA256SUMS.txt` and test `certapi.exe` and the handbook before publishing.
 4. As the repository owner, tag that same commit and attach the verified files to a GitHub release. Include the changelog entry and links to `certapi.exe` and the zip. Check the live downloads and the published checksums.
-5. If a published file did not come from that run, run **Attest Published Release** (`attest-release.yml`) from `main` with the tag, right after publishing. Until then every installed copy refuses the update and says the file may have been replaced.
+5. If a published file did not come from that run, run **Attest Published Release** (`attest-release.yml`) from `main` with the tag and the SHA-256 of your own `SHA256SUMS.txt` (`Get-FileHash SHA256SUMS.txt`), right after publishing. It signs nothing when the release holds another list. Until then every installed copy refuses the update and says the file may have been replaced.
 6. Update a copy of the previous version with `certapi update`. `certapi update --check` only looks for a newer version and does not check its files.
 
 ## Style

@@ -6,6 +6,9 @@ on:
       tag:
         description: "Published release tag to verify and attest (e.g. v3.0.0)"
         required: true
+      checksums_sha256:
+        description: "SHA-256 of the SHA256SUMS.txt you published, taken from your own copy and not from the release"
+        required: true
 
 permissions:
   contents: read
@@ -33,14 +36,23 @@ jobs:
         with:
           ref: refs/tags/${{ inputs.tag }}
 
+      # Whoever can edit the release can replace its files and SHA256SUMS.txt together. Signing what it
+      # holds would make those files good for every installed copy, so the list has to be the one the
+      # maintainer made.
       - name: Download release assets and verify SHA256SUMS.txt
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
+          EXPECTED: ${{ inputs.checksums_sha256 }}
         run: |
+          [[ "$EXPECTED" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "::error::checksums_sha256 is not a SHA-256 (64 hexadecimal digits)."; exit 1; }
           mkdir -p release-assets
           gh release download "$TAG" --dir release-assets
           test -f release-assets/SHA256SUMS.txt
+          if [ "$(sha256sum release-assets/SHA256SUMS.txt | cut -d' ' -f1)" != "${EXPECTED,,}" ]; then
+            echo "::error::The SHA256SUMS.txt of $TAG is not the one you published. Nothing was signed: compare the release's files with your own."
+            exit 1
+          fi
           (cd release-assets && sha256sum -c SHA256SUMS.txt)
 
       - name: Attest verified release digests
