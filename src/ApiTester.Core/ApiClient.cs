@@ -1213,6 +1213,8 @@ public sealed partial class ApiClient : IDisposable
         if (transport.Version is HttpVersionMode.Http3 &&
             (transport.CustomDial || transport.ProxyHeaders.Count > 0))
             return "--http3 connects inside the HTTP stack, so --connect-to, --interface, --named-pipe, --unix-socket and --proxy-header cannot apply to it.";
+        if (transport.Version is HttpVersionMode.Http3 && transport.Sni is not null)
+            return "--sni cannot be used with --http3: that handshake is made inside the HTTP stack, with the URL's host. Leave out --http3, or put the name in the URL and give the address with --resolve.";
         if (transport.ProxyHeaders.Count > 0 &&
             (transport.Proxy != ProxyMode.Explicit || !Uri.TryCreate(transport.ProxyUrl, UriKind.Absolute, out var headerProxy) || headerProxy.Scheme != Uri.UriSchemeHttp))
             return "--proxy-header needs an explicit http:// proxy (--proxy http://host:port): the headers are for that proxy alone.";
