@@ -70,10 +70,22 @@ public class SchemaCredentialTests
     [InlineData("""{"properties":{"password":{"in":"CANARY","style":"CANARY"}}}""")]
     [InlineData("""{"password":{"properties":{"x":{"pattern":"CANARY"}}}}""")]
     [InlineData("""{"profile":{"$ref":"https://svc:CANARY@x.test/s.json"}}""")]
+    [InlineData("""{"profile":{"$ref":"//svc:CANARY@x.test/s.json"}}""")]
+    [InlineData("""{"profile":{"$ref":"https://svc:CANARY@x.test/s.json"},}""")]
+    [InlineData("""{"a":1,"a":2,"profile":{"$ref":"https://svc:CANARY@x.test/s.json"}}""")]
+    [InlineData("""{"profile":{"$ref":"https://svc:CANARY@x.te""")]
     [InlineData("""{"credentials":{"schemas":{"a":{"pattern":"CANARY"}}}}""")]
     public void What_only_looks_like_a_schema_is_hidden(string text)
     {
         foreach (var (name, redact) in Redactors)
             Assert.False(redact(text).Contains("CANARY"), $"{name}: {redact(text)}");
+    }
+
+    [Fact]
+    public void Nor_does_a_recorded_body_in_latin_1_show_it()
+    {
+        byte[] body = System.Text.Encoding.Latin1.GetBytes("""{"name":"José","profile":{"$ref":"https://svc:CANARY@x.test/s.json"}}""");
+        Assert.Equal("""{"name":"José","profile":{"$ref":"https://svc:REDACTED@x.test/s.json"}}""",
+            System.Text.Encoding.Latin1.GetString(HarWriter.RedactBytes(body, "application/json")));
     }
 }

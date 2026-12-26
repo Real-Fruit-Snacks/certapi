@@ -424,4 +424,47 @@ public sealed class FolderWorkspaceHandEditsTests : IDisposable
         Assert.Contains("X-Api-Key: {{secret}}", Read("collections/two.http"));
         Assert.Empty(Stored());
     }
+
+    // ---- the address of a schema ----
+
+    /// <summary>What leaves a password out of the file has to know the same places as what puts it back.</summary>
+    [Theory]
+    [InlineData("""{"name":"old","profile":{"$ref":"https://svc:MINE@x.test/s.json"}}""")]
+    [InlineData("""{"name":"old","profile":[{"$ref":"//svc:MINE@x.test/s.json"},{"$ref":"#/a"}]}""")]
+    [InlineData("""{"name":"old","profile":{"$ref":"s.json?token=MINE"}}""")]
+    [InlineData("""{"name":"old","profile":{"$ref":"https:\/\/svc:MINE@x.test\/s"}}""")]
+    [InlineData("""{"name":"old","password":"OTHER","profile":{"$ref":"https://svc:MINE@x.test/s"},}""")]
+    public void A_password_in_the_address_of_a_schema_follows_the_file(string body)
+    {
+        const string file = "collections/r.http";
+        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "application/json", Body = body }));
+        Assert.DoesNotContain("MINE", TrackedText());
+        Assert.Equal(body, Request("r").Body);
+
+        Edit(file, "\"old\"", "\"new\"");
+        var state = Load();
+        string sent = state.Collections.Single(n => n.Name == "r").Request!.Body!;
+        Assert.Contains("new", sent);
+        Assert.Contains("MINE", sent);
+        Assert.DoesNotContain("REDACTED", sent);
+        Assert.Empty(state.SecretWarnings);
+
+        string saved = Read(file);
+        Write(file, saved.Replace("svc:REDACTED", "svc:TYPED").Replace("token=REDACTED", "token=TYPED"));
+        sent = Request("r").Body!;
+        Assert.Contains("TYPED", sent);
+        Assert.DoesNotContain("MINE", sent);
+        Assert.DoesNotContain("REDACTED", sent);
+
+        Write(file, saved);
+        File.Delete(At(".env.local"));
+        Assert.Contains("(body)", Assert.Single(Load().SecretWarnings, w => w.Contains("has no value for")));
+    }
+
+    [Fact]
+    public void A_variable_in_the_address_of_a_schema_stays_in_the_file()
+    {
+        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "application/json", Body = """{"a":{"$ref":"https://svc:{{pw}}@x.test/s"}}""" }));
+        Assert.Contains("https://svc:{{pw}}@x.test/s", TrackedText());
+    }
 }
