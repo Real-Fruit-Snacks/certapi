@@ -487,7 +487,7 @@ public static class MarkdownSecrets
             if (text[i] != '"')
             {
                 // Not a digit in the middle of a word.
-                if ((char.IsDigit(text[i]) || text[i] == '-') && !(i > 0 && (char.IsLetterOrDigit(text[i - 1]) || text[i - 1] is '_' or '.')) && Hide()) continue;
+                if ((char.IsDigit(text[i]) || text[i] == '-') && !(i > 0 && (char.IsLetterOrDigit(text[i - 1]) || text[i - 1] is '_' or '.')) && Hide(-1)) continue;
                 switch (text[i])
                 {
                     case '{': case '[':
@@ -670,12 +670,6 @@ public static class MarkdownSecrets
 /// named like a credential describes one.</param>
 internal readonly record struct HiddenValues(bool Here, bool Below, HiddenValues.Spec Place = HiddenValues.Spec.None)
 {
-    public HiddenValues In(string field)
-    {
-        bool secret = MarkdownSecrets.IsSecretField(field);
-        return new(secret || (Below && !MarkdownSecrets.IsAboutCredentials(field)), secret || Below);
-    }
-}
     /// <summary>Nothing of a specification; descriptions by a name that says what is described; or such a
     /// description.</summary>
     internal enum Spec : byte { None, ByName, Description }
@@ -728,3 +722,9 @@ internal readonly record struct HiddenValues(bool Here, bool Below, HiddenValues
         node is System.Text.Json.Nodes.JsonObject { Count: > 0 } o &&
         o.All(p => Others.Contains(p.Key) || Numbers.Contains(p.Key) || Names.Contains(p.Key) || p.Key.StartsWith("x-", StringComparison.Ordinal));
 
+    public HiddenValues In(string field)
+    {
+        bool secret = MarkdownSecrets.IsSecretField(field);
+        return new(secret || (Below && !MarkdownSecrets.IsAboutCredentials(field)), secret || Below);
+    }
+}
