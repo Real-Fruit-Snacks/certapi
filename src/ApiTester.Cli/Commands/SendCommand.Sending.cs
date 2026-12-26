@@ -56,7 +56,7 @@ public static partial class SendCommand
                 if (services.Cancel.IsCancellationRequested || waitClock.Elapsed >= deadline)
                 {
                     untilTimedOut = true;
-                    stderr.WriteLine($"--until condition did not match after {attempt} attempt(s) ({waitClock.Elapsed.TotalSeconds:0.0} s): {check[0].Description} (last actual: {check[0].Actual ?? "<none>"})");
+                    stderr.WriteLine($"--until condition did not match after {attempt} attempt(s) ({waitClock.Elapsed.TotalSeconds:0.0} s): {check[0].Description} (last actual: {ApiResponse.PrintableText(check[0].Actual) ?? "<none>"})");
                     break;
                 }
                 if (!quiet)

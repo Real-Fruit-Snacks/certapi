@@ -524,7 +524,7 @@ public static class CliApp
                 filters,
                 // With no file, the trace is the output: stream it, so a request that never
                 // finishes still shows how far it got.
-                onLine: file is null ? line => stderr.WriteLine("trace " + line) : null,
+                onLine: file is null ? line => stderr.WriteLine(ApiResponse.PrintableText("trace " + line)) : null,
                 includeSecrets: includeSecrets);
         }
 

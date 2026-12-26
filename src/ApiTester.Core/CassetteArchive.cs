@@ -1009,21 +1009,21 @@ public static class CassetteArchive
             var e = doc.Entries[idx];
             sb.AppendLine($"Entry #{e.Index} [{e.Protocol}] {e.Method} {e.Url}");
             sb.AppendLine($"  Timestamp:  {e.TimestampUtc:O}");
-            sb.AppendLine($"  Status:     {e.StatusCode} {e.StatusText}".TrimEnd());
+            sb.AppendLine($"  Status:     {e.StatusCode} {ApiResponse.Printable(e.StatusText)}".TrimEnd());
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"  Elapsed:    {e.ElapsedMs:0.##} ms"));
             if (e.Tls is { } t)
                 sb.AppendLine($"  TLS:        {t.Protocol ?? "n/a"} · clientCert={(t.ClientCertificateSent ? (t.ClientCertificateSubject ?? "yes") : "no")}");
             if (e.RequestHeaders.Count > 0)
             {
                 sb.AppendLine("  Request Headers:");
-                foreach (var h in e.RequestHeaders) sb.AppendLine($"    {h.Name}: {h.Value}");
+                foreach (var h in e.RequestHeaders) sb.AppendLine(ApiResponse.PrintableText($"    {h.Name}: {h.Value}"));
             }
             if (!string.IsNullOrEmpty(e.RequestBody))
                 sb.AppendLine($"  Request Body ({e.RequestBodyEncoding ?? "utf8"}, {e.RequestBody.Length} chars):\n    {Truncate(e.RequestBody, 2000)}");
             if (e.ResponseHeaders.Count > 0)
             {
                 sb.AppendLine("  Response Headers:");
-                foreach (var h in e.ResponseHeaders) sb.AppendLine($"    {h.Name}: {h.Value}");
+                foreach (var h in e.ResponseHeaders) sb.AppendLine(ApiResponse.PrintableText($"    {h.Name}: {h.Value}"));
             }
             if (!string.IsNullOrEmpty(e.ResponseBody))
                 sb.AppendLine($"  Response Body ({e.ResponseBodyEncoding ?? "utf8"}, {e.ResponseBody.Length} chars):\n    {Truncate(e.ResponseBody, 2000)}");

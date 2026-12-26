@@ -197,7 +197,7 @@ public static class CrawlCommand
             visits.Add(v);
             if (json) output.WriteLine(JsonLine(v));
             else output.WriteLine($"{(v.Status?.ToString() ?? (v.Error?.StartsWith("skipped") == true ? "skip" : "ERR")),-4} {v.Ms,6:0} ms {OutputText.Size(v.Bytes),9}  {MarkdownSecrets.RedactUrl(v.Url)}" +
-                                  (v.Location is not null ? $"  -> {MarkdownSecrets.RedactUrl(v.Location)}" : ""));
+                                  (v.Location is not null ? $"  -> {ApiResponse.PrintableText(MarkdownSecrets.RedactUrl(v.Location))}" : ""));
         }
 
         int left = seen.Count - visits.Count;   // found and not visited

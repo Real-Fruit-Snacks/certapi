@@ -345,7 +345,7 @@ internal static class Hpack
             count++;
             if (name is null) { undecodable++; continue; }
             if (!includeSecrets && (compressed || IsSecret(name))) value = "(redacted)";
-            fields.Add(value is null ? $"{name}: (opaque)" : $"{name}: {value}");
+            fields.Add(ApiResponse.Printable(value is null ? $"{name}: (opaque)" : $"{name}: {value}"));
         }
 
         var sb = new StringBuilder(promised);
