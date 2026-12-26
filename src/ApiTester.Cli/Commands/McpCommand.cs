@@ -821,15 +821,15 @@ public static partial class McpCommand
     }
 
     private static void TryRecordCassette(
-        string path, IEnumerable<(ApiRequest Request, ApiResponse Response)> exchanges, McpDlpPolicy dlp, McpSessionTracker tracker, TextWriter? stderr)
+        string path, IEnumerable<(ApiRequest Request, ApiResponse Response)> exchanges, McpDlpPolicy dlp, long maxBody, McpSessionTracker tracker, TextWriter? stderr)
     {
         try
         {
             var entries = new List<CassetteEntry>();
             foreach (var (request, response) in exchanges)
             {
-                var kept = dlp.HasRedaction ? dlp.RedactBody(response, out _) : response;
-                if (kept is null) stderr?.WriteLine($"certapi mcp note: the body of an answer is not text certapi can read, so the cassette is without it");
+                var kept = dlp.HasRedaction ? dlp.RedactBody(response, maxBody, out _) : response;
+                if (kept is null) stderr?.WriteLine($"certapi mcp note: the body of an answer is not text certapi can read, or it unpacks to more than --max-body, so the cassette is without it");
                 var entry = CassetteArchive.FromExchange(0, request, kept ?? response with { Body = [] }, includeSecrets: false);
                 if (dlp.HasRedaction)
                 {
