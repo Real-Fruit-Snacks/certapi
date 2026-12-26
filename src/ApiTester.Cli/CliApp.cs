@@ -99,6 +99,10 @@ public sealed class CliServices
     /// and so never resolves one): the file it should write.</summary>
     public string? ExplicitConfigPath { get; set; }
 
+    /// <summary>The global options of the line, for a command that writes the line down for another
+    /// program (<c>mcp --print-config</c>).</summary>
+    public IReadOnlyList<string> GlobalArguments { get; set; } = [];
+
     /// <summary>Whether stdout is a terminal (a console window) rather than a pipe or a file.
     /// Program.cs sets it from the real console; a test keeps the default, false, which is what
     /// writing into a StringWriter is.</summary>
@@ -221,6 +225,7 @@ public static class CliApp
                 // files the operator never chose (a cloned repository), and a profile there could
                 // turn off certificate checks or add a proxy for an agent's traffic.
                 if (g.SafeMode) services.SafeMode = true;
+                if (cmd == "mcp") services.GlobalArguments = GlobalOptions.Given(args);
                 services.Profile = ResolveProfile(g.Config, g.Profile, g.NoConfig, services, log, walkUp: cmd != "mcp", notes: IsQuiet(g.Remaining) ? null : err);
                 // mcp reads stdin line by line; fuzz with "-w -", inspect, and graphql with "@-" read stdin to the end; batch sets SecondCtrlCQuits itself when reading stdin.
                 SecondCtrlCQuits = cmd == "mcp" || cmd == "inspect" || (cmd == "fuzz" && g.Remaining.Contains("-")) || (cmd == "graphql" && g.Remaining.Contains("@-"));

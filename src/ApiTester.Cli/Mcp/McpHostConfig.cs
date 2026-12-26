@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ApiTester.Core;
 
 namespace ApiTester.Cli.Mcp;
 
@@ -37,10 +38,13 @@ public static class McpHostConfig
     private static readonly HashSet<string> PathOptions = new(StringComparer.OrdinalIgnoreCase)
     {
         "--workspace", "--cert-file", "--key-file", "--key", "--ca-file", "--cacert",
-        "--config", "--cassette", "--openapi", "--audit-log", "--record-cassette"
+        "--config", "--cassette", "--openapi", "--audit-log", "--record-cassette", "--log-file", "--trace-file"
     };
 
-    public static string Render(string host, IReadOnlyList<string> tokens, string? processPath, string? workingDirectory = null)
+    /// <param name="globalOptions">The global options of the line (--safe-mode, --profile, …), which are
+    /// taken off it before the command sees the rest.</param>
+    public static string Render(string host, IReadOnlyList<string> tokens, string? processPath, string? workingDirectory = null,
+        IReadOnlyList<string>? globalOptions = null)
     {
         if (!Hosts.TryGetValue(host, out var shape))
             throw new CliUsageException($"--print-config '{host}': give claude, vscode, cursor, windsurf, zed, antigravity, or codex.");
@@ -51,6 +55,14 @@ public static class McpHostConfig
         var expanded = new Args(tokens, "mcp").ExpandedTokens;
         var args = new List<string> { "mcp" };
         string? httpPort = null;
+        string FullPath(string path) => Path.IsPathRooted(path) ? path : Path.GetFullPath(path, workingDirectory);
+
+        // Ahead of the command's own options: what follows a "--" there is no option any more.
+        for (int i = 0; i < globalOptions?.Count; i++)
+        {
+            args.Add(globalOptions[i]);
+            if (PathOptions.Contains(globalOptions[i])) args.Add(FullPath(globalOptions[++i]));
+        }
 
         for (int i = 0; i < expanded.Count; i++)
         {
@@ -84,9 +96,7 @@ public static class McpHostConfig
                     if (password is not null)
                         throw new CliUsageException("--print-config will not write a certificate password from -E into a configuration file: import the certificate into the Windows store and pin it with --cert, or pass --cert-file without an inline password.");
                     args.Add("-E");
-                    args.Add(file is not null
-                        ? (Path.IsPathRooted(file) ? file : Path.GetFullPath(file, workingDirectory))
-                        : val);
+                    args.Add(file is not null ? FullPath(file) : val);
                 }
                 else
                 {
@@ -103,6 +113,9 @@ public static class McpHostConfig
                 if (val is not null) args.Add(val);
                 continue;
             }
+            if (t.Equals("--proxy-header", StringComparison.OrdinalIgnoreCase) && i + 1 < expanded.Count &&
+                SecretHeaders.IsSecret(expanded[i + 1].Split(':')[0].Trim()))
+                throw new CliUsageException($"--print-config will not write the --proxy-header '{expanded[i + 1].Split(':')[0].Trim()}' into a configuration file: its value is a credential. The signed-in Windows user is used for an authenticating proxy without it.");
             if (t.Equals("--http", StringComparison.OrdinalIgnoreCase))
             {
                 httpPort = i + 1 < expanded.Count ? expanded[++i] : null;
@@ -112,7 +125,7 @@ public static class McpHostConfig
             {
                 string? value = i + 1 < expanded.Count ? expanded[++i] : null;
                 args.Add(t);
-                if (value is not null) args.Add(Path.IsPathRooted(value) ? value : Path.GetFullPath(value, workingDirectory));
+                if (value is not null) args.Add(FullPath(value));
                 continue;
             }
             args.Add(t);
