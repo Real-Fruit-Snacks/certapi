@@ -558,15 +558,10 @@ public static class CassetteArchive
             }
 
             byte[] respBytes = DecodeResponseBodyBytes(e, includeSecrets);
-            HarContent content = new()
-            {
-                Size = respBytes.Length,
-                MimeType = e.ResponseContentType ?? "",
-                Text = string.Equals(e.ResponseBodyEncoding, "base64", StringComparison.OrdinalIgnoreCase)
-                    ? (e.ResponseBody ?? "")
-                    : (includeSecrets ? (e.ResponseBody ?? "") : RedactTextPayload(e.ResponseBody ?? "", e.ResponseContentType)),
-                Encoding = string.Equals(e.ResponseBodyEncoding, "base64", StringComparison.OrdinalIgnoreCase) ? "base64" : null
-            };
+            // One kept as base64 stays that: it may be compressed, as its headers say.
+            var content = string.Equals(e.ResponseBodyEncoding, "base64", StringComparison.OrdinalIgnoreCase)
+                ? new HarContent { Size = respBytes.Length, MimeType = e.ResponseContentType ?? "", Text = e.ResponseBody ?? "", Encoding = "base64" }
+                : HarContent.From(respBytes, e.ResponseContentType);
             if (e.Frames is { Count: > 0 } && string.IsNullOrEmpty(content.Text))
             {
                 string joined = string.Join("\n", e.Frames.Select(f =>

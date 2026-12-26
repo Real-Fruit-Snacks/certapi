@@ -349,14 +349,8 @@ public static class HarWriter
 
     private static HarContent BuildContent(byte[] body, string? contentType)
     {
-        if (body.Length == 0) return new HarContent { Size = 0, MimeType = contentType ?? "", Text = "", Encoding = null };
         if (!FitsJson(body)) return new HarContent { Size = body.LongLength, MimeType = contentType ?? "", Comment = TooLarge(body.LongLength) };
-
-        string text = Encoding.UTF8.GetString(body);
-        bool binary = text.Contains('�');
-        return binary
-            ? new HarContent { Size = body.LongLength, MimeType = contentType ?? "", Text = Convert.ToBase64String(body), Encoding = "base64" }
-            : new HarContent { Size = body.LongLength, MimeType = contentType ?? "", Text = text, Encoding = null };
+        return HarContent.From(body, contentType);
     }
 
     /// <summary>A URL as it should be written into an archive: credentials in the query string and

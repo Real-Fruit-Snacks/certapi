@@ -110,7 +110,7 @@ public sealed class GatewayRecorder
             if (responseOmitted is null) responseBody = HarWriter.RedactBytes(responseBody, ContentTypeOf(responseHeaders));
         }
         HarPostData? postData = requestOmitted is null && requestBody.Length > 0 ? HarPostData.From(requestBody, requestContentType) : null;
-        HarContent? content = responseOmitted is null ? BuildContent(responseBody, ContentTypeOf(responseHeaders)) : null;
+        HarContent? content = responseOmitted is null ? HarContent.From(responseBody, ContentTypeOf(responseHeaders)) : null;
         if (content is not null) { content.Comment = ended; content.Size = responseSize; }
         // Charged by what keeping them costs: the text (or base64) the entry holds, as a string.
         requestOmitted ??= Charge(2L * (postData?.Text?.Length ?? 0), heldReservation);
@@ -280,16 +280,6 @@ public sealed class GatewayRecorder
         if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
             return (uri.AbsolutePath, uri.Query.StartsWith('?') ? uri.Query[1..] : uri.Query);
         return QueryString.Split(url);
-    }
-
-    private static HarContent BuildContent(byte[] body, string? contentType)
-    {
-        if (body.Length == 0) return new HarContent { Size = 0, MimeType = contentType ?? "", Text = "", Encoding = null };
-        string text = Encoding.UTF8.GetString(body);
-        bool binary = text.Contains('�');
-        return binary
-            ? new HarContent { Size = body.LongLength, MimeType = contentType ?? "", Text = Convert.ToBase64String(body), Encoding = "base64" }
-            : new HarContent { Size = body.LongLength, MimeType = contentType ?? "", Text = text, Encoding = null };
     }
 }
 
