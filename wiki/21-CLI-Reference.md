@@ -329,7 +329,7 @@ either way. `--insecure` overrides both, and says so when it does.
 | `--pinnedpubkey <sha256//base64;…>` | none | Accept the server only if its public key is one of these: the SHA-256 of the certificate's SubjectPublicKeyInfo, base64, in curl's `sha256//…` form, several separated by `;`. The pin is checked **as well as** the ordinary validation, never instead of it (with `--insecure`, the pin is the only check). [`tls`](#tls) prints the value for each certificate in a chain. A pin survives a certificate renewed with the same key, unlike a thumbprint |
 | `--tls-min <1.2\|1.3>` | OS default | Refuse to negotiate below this TLS version. `1.3` proves a server — or a middlebox in front of it — really speaks it. Profile key `tlsMin`. curl's `--tlsv1.2` / `--tlsv1.3` mean the same |
 | `--connect-timeout <s>` | none (`serve`: 15 s for the name lookup and for each address) | A separate budget for connecting: the TCP connect, a proxy tunnel and the TLS handshake. On a network that blackholes unknown hosts this turns a 100-second hang into "unreachable" in seconds. Decimals are fine (`1.5`). Profile key `connectTimeout` |
-| `--sni <name>` | the URL's host | Send a different server name in the TLS handshake. Direct connections only — a proxy tunnel's TLS is negotiated by the HTTP stack from the URL, so `--sni` with any proxy that applies (explicit, PAC, system or environment) is refused. The server's certificate is then checked against the name sent, so a certificate that names only the URL's host needs a pin or `--insecure` |
+| `--sni <name>` | the URL's host | Send a different server name in the TLS handshake. Direct connections only — a proxy tunnel's TLS is negotiated by the HTTP stack from the URL, so `--sni` with any proxy that applies (explicit, PAC, system or environment) is refused, and so is `--sni` with `--http3`. The server's certificate is then checked against the name sent, so a certificate that names only the URL's host needs a pin or `--insecure` |
 | `--pac <url\|file>` | the machine's | Decide the proxy for each URL with this PAC script, through WinHTTP's own engine, when the machine's configured PAC is not the one the job needs. Windows only |
 | `--no-env-proxy` | off | Ignore `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` from the environment and use the machine's proxy settings — for the shell whose stale variables point at a proxy that is no longer there |
 | `--offline` | off | Touch nothing on the network but the request itself: no AIA chase, no online revocation (`--revocation online` is refused), and `doctor` skips its internet probe. The proxy decision is unchanged: add `--no-proxy` or `--proxy` when WPAD or a PAC script must not be fetched either. For the air-gapped network, and for proving a request needs nothing it should not |
@@ -467,7 +467,7 @@ Windows user.
 
 | Option | Default | What it does |
 |---|---|---|
-| `--capture var=path` | none | Save a value out of the response into an environment variable. `path` is a JSON body path (`access_token`, `data.token`) or `header:Name` for a response header. It is saved in the environment `--env` names, or the workspace's active one. Exits 1 when it could not be saved. Repeatable. See [Capturing Values](12-Capturing-Values.md) |
+| `--capture var=path` | none | Save a value out of the response into an environment variable. `path` is a JSON body path (`access_token`, `data.token`) or `header:Name` for a response header. It is saved in the environment `--env` names, or the workspace's active one. Exits 1 when the response does not have the value or it could not be saved. Repeatable. See [Capturing Values](12-Capturing-Values.md) |
 | `--cookie-jar <file>` | none | Load cookies from this file before the send and save every cookie the response (and each redirect hop) set back into it — a scripted multi-step login carries across invocations, like curl's `-b`/`-c` in one flag. Plain JSON; created on first use; session cookies kept, expired ones dropped. `--watch` and `--all-ips` save it as well |
 
 ### Testing
@@ -565,7 +565,7 @@ output (`> file`, a pipe), `-o <file>` and `-o -` get every byte. `--json` is ne
 | `--har-include-secrets` | off | Keep the credentials in that archive, which are redacted by default: the values of credential headers — `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `X-Auth-Token`, and any header named like a token, secret, password, key (`Ocp-Apim-Subscription-Key`, `X-Functions-Key`), session or credential (CORS `Access-Control-*` headers, `WWW-Authenticate`, and keys that open nothing, such as `Idempotency-Key`, are never redacted) — credential-looking query parameters, credential fields in a request body, and a `user:password@` prefix in any recorded URL. See the note above on what redaction does **not** cover |
 | `--cassette <file>` | none | Append this exchange to a redacted `.certsnap` time-travel cassette archive. One that cannot be updated is an error (exit 1) after everything else was printed |
 | `--wire` | off | Print the **plaintext bytes** of the exchange: the request exactly as it was framed and the response exactly as it arrived, with hex and ASCII side by side for anything that is not text |
-| `--wire-file <path>` | stdout | Write that transcript to a file instead |
+| `--wire-file <path>` | stdout | Write that transcript to a file instead. Exits 1 when it could not be written |
 | `--wire-include-secrets` | off | Keep credential header values in it. The header *name* is kept either way |
 | `--frames` | off | Read the same capture as HTTP/2 frames instead of bytes — type, stream, flags, SETTINGS values, window updates, and `GOAWAY`'s error code and debug data. Implies `--wire`, and needs `--http2` |
 
@@ -843,7 +843,7 @@ resolve in a wordlist: a downloaded list must not be able to send your environme
 | `--concurrency <n>` | `8` | Parallel probes, 1–50 |
 | `--delay <ms>` | `0` | Pause between probes. Be polite to somebody else's server — and to any rate limiter between you and it |
 | `--raw-engine` | off | Use the zero-allocation pooled raw `Socket`/`SslStream` HTTP/1.1 probe engine (highest scan speed; drains plain response bodies without buffering, keeps at most 32 MiB of a compressed one and decodes at most 256 MiB; skips response-body auto-token capture; cannot be combined with `--har`; falls back automatically when proxies, HTTP/2/3, or custom CA/revocation options are active) |
-| `--match <codes>` | none | Show **only** these status codes |
+| `--match <codes>` | none | Show **only** these status codes: numbers with commas between them (`200,401`), or `2xx` for every one from 200 to 299 |
 | `--hide <codes>` | none | Hide these status codes, overriding the default view |
 | `--all` | off | Show every probe, including 404s and connection errors |
 
@@ -1023,8 +1023,8 @@ List the client certificates available to you.
 | `--store <location>` | `CurrentUser` | `LocalMachine` searches both the machine store and your own |
 | `--valid-only` | off | Hide already-expired certificates |
 | `--client-auth-only` | off | Show only certificates carrying the Client Authentication EKU |
-| `--expiring-within <days>` | none | Show only certificates already expired or expiring within `<days>` days |
-| `--fail` | off | With `--expiring-within`, exit 1 when any matching certificate is found |
+| `--expiring-within <days>` | none | Show only certificates already expired or expiring within `<days>` days. With `--inspect` or `--inspect-file`, say whether that one is |
+| `--fail` | off | With `--expiring-within`, exit 1 when any matching certificate is found, or when the one given to `--inspect` or `--inspect-file` expires by then |
 | `--inspect <thumb\|subject>` | none | Show full X.509 details (SANs, EKUs, key algorithm/size, CNG/hardware provider, chain status) for one store certificate |
 | `--inspect-file <path>` | none | Show full X.509 details for a `.pfx`/`.p12`/`.pem`/`.crt`/`.cer` file on disk. Its chain can use the other certificates in the file, but does not trust a root because it is in there |
 | `--cert-password <pw>` | none | Password for an encrypted `.pfx`/`.p12` file or PEM key with `--inspect-file` |
@@ -1284,7 +1284,7 @@ In `--safe-mode`, read-only `status` is permitted while `init`, `export-dir`, an
 ```
 certapi trust list   [--workspace <file>] [--json]
 certapi trust add    <host> (--thumbprint <t> | --ca <t> | --spki <b64> | --from-url <https-url> [--ca | --spki]) [--workspace <file>]
-certapi trust remove <host> [--thumbprint <t>] [--workspace <file>]
+certapi trust remove <host> [--thumbprint <t> | --ca <t> | --spki <b64>] [--workspace <file>]
 ```
 
 Pinned server-certificate thumbprints, per host. **A pinned host is reachable without
@@ -1297,7 +1297,7 @@ verification off everywhere.
 | `--ca <thumbprint>` | `add` | — | Pin the **issuer** instead of the leaf: any certificate for the host that chains to this CA is accepted. The certificate must still name the host, must be valid now and meant for servers, and every link up to the CA must be validly signed. Survives the routine renewal that keeps the issuer. With `--from-url` and no value, the issuer the server presented is pinned |
 | `--spki <b64>` | `add` | — | Pin the **public key** instead of the leaf: base64 of the SHA-256 of its SubjectPublicKeyInfo (44 characters; hex is refused). Survives a renewal that keeps the key. With `--from-url` and no value, the key the server presented is pinned |
 | `--from-url <https-url>` | `add` | — | Connect once, capture what the server actually presented, and pin its thumbprint — so you do not transcribe forty hex characters by hand. The URL's host must be the host being pinned. Takes the [streaming transport subset](#transport-options-streaming-subset); through a proxy the TLS session is tunnelled and the certificate cannot be observed, which the command says plainly |
-| `--thumbprint <t>` | `remove` | all | Remove only this pin; omit it to remove every pin for the host |
+| `--thumbprint <t>`, `--ca <t>`, `--spki <b64>` | `remove` | all | Remove only this pin, of the kind the option names. With none of them, every pin for the host is removed |
 | `--workspace <file>` | all | live state | Read and write a workspace file instead of the live state |
 | `--json` | `list` | off | Machine-readable output |
 
@@ -1588,7 +1588,8 @@ answer — are listed at the end and make the exit code 1, so a crawl is a site 
 are read from HTML (`href`, `src`, `srcset`, `action`, `poster`, `data-src`, a `<base>`) and from
 stylesheets (`url(…)`); redirects are reported and their target is followed like a link. Each URL
 is fetched once. Ctrl+C ends the crawl early: what was reached is reported, the summary says how many found
-URLs were not visited, and the exit code is 1.
+URLs were not visited, and the exit code is 1. A page that could not be read or saved, and an address that
+an `--include` or `--exclude` pattern took too long on, are named and make it 1 too.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -1601,7 +1602,7 @@ URLs were not visited, and the exit code is 1.
 | `--delay <ms>` | `0` | Wait this long between requests on each worker, to go easy on a fragile server |
 | `--no-robots` | off | Ignore `robots.txt`, which is otherwise read and obeyed (the `*` group, longest match wins) |
 | `--mirror <dir>` | none | Save every body under `<dir>/<host>/<path>` — a folder's page as `index.html`, a non-default port as `host_port` — for an offline copy of an internal site. Links are left as written. Names are cleaned so nothing can be written outside `<dir>`. Every page gets a file of its own: a name longer than 120 characters is cut and gets a short hash, and so does one that another page already has, since Windows ignores case. A page that could not be saved is named, and the exit code is 1 |
-| `--json` | off | One JSON object per URL (JSON Lines) instead of the table. The password of a `user:password@` address is left out; a query is kept as it is |
+| `--json` | off | One JSON object per URL (JSON Lines) instead of the table. The password of a `user:password@` address is left out, and the value of a credential in a query (`?api_key=…`) reads `REDACTED`, as in the table |
 | `-H, --header "k: v"` | none | Send this header with every request. Repeatable |
 | `--bearer <token>`, `-u, --basic <user:password>`, `-b, --cookie <cookies>` | none | Authentication, as on [`send`](#send) |
 
@@ -1891,7 +1892,7 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--rate-limit <n>` | unlimited | Maximum tool calls permitted per sliding 60-second window |
 | `--budget-bytes <size>` | unlimited | Cumulative response output byte ceiling across the session (e.g. `512k`, `2m`) |
 | `--dry-run` | off | Enforce host, path, read-only, cert, and variable policies and return a redacted request preview without opening a network socket |
-| `--audit-log <file>` | none | Operator-pinned append-only SHA-256 hash-chained JSONL audit log (arguments are SHA-256 hashed; raw secrets are never written) |
+| `--audit-log <file>` | none | Operator-pinned append-only SHA-256 hash-chained JSONL audit log (arguments are SHA-256 hashed; raw secrets are never written). A call that cannot be logged is refused, so nothing is done without an entry |
 | `--verify-audit <file>` | none | Verify an audit JSONL file offline and exit (`0` intact, `1` tampered, `3` missing/unreadable) |
 | `--record-cassette <file>` | none | Operator-pinned `.certsnap` replay cassette capturing redacted HTTP exchanges from this session |
 | `--http <port>` | stdio | Serve loopback-only Streamable HTTP (`http://127.0.0.1:<port>/mcp`) with constant-time Bearer auth and strict Host/Origin checks instead of stdio; zero admin rights |
@@ -1904,7 +1905,7 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--workspace <file>` | live state | Load saved requests, environments and chains from a workspace file, so the agent can run things you prepared |
 | `--no-auto-token` | off | Do not capture or reuse bearer tokens across the session's calls |
 | `--insecure` | off | Ignore upstream certificate errors (internal certificate authorities) |
-| `--print-config <host>` | none | Print the host configuration block (stdio, or Streamable HTTP when `--http` is set) for `claude` (`claude-desktop`, `claude-code`), `vscode` (`code`), `cursor`, `windsurf`, `zed`, `antigravity`, or `codex` (TOML), then exit without starting. File paths are made absolute; secrets (`--cert-password`, `--cert-pin`, `--proxy-user`, `--http-token`) are refused |
+| `--print-config <host>` | none | Print the host configuration block (stdio, or Streamable HTTP when `--http` is set) for `claude` (`claude-desktop`, `claude-code`), `vscode` (`code`), `cursor`, `windsurf`, `zed`, `antigravity`, or `codex` (TOML), then exit without starting. Global options such as `--safe-mode` and `--config` are kept. File paths are made absolute; secrets (`--cert-password`, `--cert-pin`, `--proxy-user`, `--http-token`, a `--proxy-header` with a credential) are refused |
 
 The retry options `--retry`, `--retry-on` and `--retry-delay` work here with the same rules as
 [`send`](#send).
@@ -2091,6 +2092,9 @@ shell with others is sent directly, with a note, so restart the daemon there to 
 | `--foreground` | off | Run in the current console instead of detaching |
 | `--json` | off | Print `daemon status` as JSON |
 
+A daemon that does not answer within 3 seconds is reported as such: `daemon stop` then exits 1, because
+it may still be running.
+
 ## completion
 
 ```
@@ -2147,7 +2151,8 @@ Each file also needs valid build provenance: a statement, signed through
 the file for that version. Someone who can edit a release can replace a file and its checksum, but not
 this proof. Without it nothing changes, and the exit code is 1. The message says whether the file may have
 been replaced, GitHub gave no answer (try again later), or GitHub's answer has a form this version can't
-read (update by hand, as the message explains). Releases before 4.0.0 have none; for
+read (update by hand, as the message explains). A release workflow also signs files it did not build, once they
+match the maintainer's own list of checksums. Releases before 4.0.0 have none; for
 those only the SHA-256 is checked, and a note says so. To check a download yourself, use the GitHub CLI:
 `gh attestation verify certapi.exe --repo Real-Fruit-Snacks/certapi`.
 
@@ -2213,6 +2218,9 @@ certapi audit <url> [options]
 
 Audits an API endpoint for TLS/mTLS enforcement, legacy TLS 1.0/1.1 acceptance, certificate expiry, security headers, TRACE, CORS reflection/wildcard-with-credentials, JWT integrity (`alg=none` / stripped signature), and BOLA/IDOR identity-swap diffs. A redirect is not followed: every finding is about the address given, and the output names where it leads.
 
+An endpoint that gives no answer was not audited, so the exit code is 1. The proxy, CA files, certificate
+and headers of a [configuration profile](27-Configuration.md) apply.
+
 | Option | Default | What it does |
 |---|---|---|
 | `-X, --method <METHOD>` | `GET` | HTTP method |
@@ -2245,6 +2253,10 @@ certapi tui [<url>] [options]
 
 Full-screen zero-dependency VT100/ANSI terminal workbench styled in Cyclorama Dawn with a split request composer, Pretty/Raw/Headers/Diagnostics response tabs, and a `Ctrl+K` fuzzy certificate and collection picker.
 
+A saved request is sent as [`run`](#run) sends it: with its `{{variables}}` (the active environment's), its
+sign-in, its certificate and its transport settings. One whose variables have no value is not sent. The
+proxy, CA files, certificate and headers of a [configuration profile](27-Configuration.md) apply.
+
 | Option | Default | What it does |
 |---|---|---|
 | `-X, --method <METHOD>` | `GET` | Initial HTTP method |
@@ -2267,6 +2279,8 @@ Continuously monitors one or more mTLS/API endpoints for HTTP status availabilit
 Every probe opens a new connection with a full TLS handshake, so it sees the certificate a new visitor gets, also after a renewal. The latency it reports includes the connection and the handshake. Redirects are followed, and the certificate that expires first on the way is the one reported. With an expected status of 300–399 the first answer is checked instead of where it leads.
 
 Targets whose addresses differ only in what the output hides (the query) are told apart by a number after the name, in the order given: `… #2`.
+
+The proxy, CA files and certificate of a [configuration profile](27-Configuration.md) apply.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -2390,6 +2404,8 @@ A part of a path that a script fills in, such as `/users/${id}`, becomes a `{{va
 collection. The command names these variables; give them values with `certapi run --var id=<value>` or an
 environment.
 
+The proxy, CA files, certificate and headers of a [configuration profile](27-Configuration.md) apply.
+
 Exit 1, with no file written, when the start page cannot be fetched (no connection, a refused
 certificate, a status of 400 or above, a redirect to another site) and nothing was found. Any other page that cannot be fetched is
 named in a warning.
@@ -2413,7 +2429,7 @@ Streams Windows ETW kernel `Schannel`, `Microsoft-Windows-Schannel-Events`, and 
 | `--errors-only` | off | Show only warnings, alerts, and TLS/handshake failures |
 | `--capi2` | off | Also subscribe to `Microsoft-Windows-CAPI2` certificate/chain events |
 | `--replay-events <file>` | none | Replay recorded JSONL `TlsTraceEvent` lines offline |
-| `--out <file.jsonl>` | none | Write matched events as newline-delimited JSON (JSONL) |
+| `--out <file.jsonl>` | none | Write matched events as newline-delimited JSON (JSONL). An earlier capture in the file is kept until there is something to put in its place. Exits 1 when an event could not be written |
 | `--json` | off | Print a single structured JSON summary + events envelope |
 
 ---
@@ -2479,7 +2495,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--base-url <url>` | recorded | Rewrite recorded URL scheme and authority onto this base URL during `replay` |
 | `--diff` | off | Compare live `replay` responses against the recorded golden master |
 | `--fail-on-diff` | off | Exit `1` when `--diff` finds drift during `replay` |
-| `--html-report <file>` | none | Write a self-contained offline Cyclorama Dawn HTML5 diff report (`diff`) |
+| `--html-report <file>` | none | Write a self-contained offline Cyclorama Dawn HTML5 diff report (`diff` only; refused elsewhere) |
 | `-o`, `--output <file>` | required | Output HAR 1.2 file path for `export-har` |
 | `--timeout <seconds>` | `100` | Per-request timeout for `record` / `replay` |
 | `--workspace <path>` | live state | Read pinned server certificates from a workspace file or folder |

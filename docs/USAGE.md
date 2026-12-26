@@ -140,7 +140,7 @@ Nothing is required. Optional:
 - `certapi doctor` cannot probe through a SOCKS proxy; `send --debug --trace` can.
 - A proxy that itself requires a client certificate (mTLS to the proxy) is not supported by .NET's HTTP stack.
 - `--pac` and `--cert-pin` are Windows-only (WinHTTP, CNG).
-- `--sni` works on direct connections only; through a proxy it is refused.
+- `--sni` works on direct connections only; through a proxy, and with `--http3`, it is refused.
 
 ## Build From Source
 
