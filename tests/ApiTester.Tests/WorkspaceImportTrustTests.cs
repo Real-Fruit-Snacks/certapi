@@ -224,4 +224,43 @@ public sealed class WorkspaceImportTrustTests : IDisposable
         Assert.Equal(ExitCodes.Usage, code);
         Assert.Contains("--trust-pins", err);
     }
+
+    /// <summary>A request that only the folder has can use a variable of yours, and nobody compared its host.</summary>
+    [Fact]
+    public void A_new_request_that_takes_a_secret_elsewhere_is_told()
+    {
+        static void Uses(RequestModel r) => r.Headers.Add(new() { Name = "Authorization", Value = "Bearer {{token}}" });
+        static void Through(RequestModel r) { Uses(r); r.Transport.Proxy = ProxyMode.Explicit; r.Transport.ProxyUrl = "http://proxy.example:3128"; }
+        var mine = State(Env("e", "Dev", ("baseUrl", "https://api.example", false), ("token", "MINE", true)),
+            Request("a", "orders", "{{baseUrl}}", Uses), Request("b", "plain", "https://elsewhere.example"));
+        var folder = Request("f", "sub", "");
+        folder.Request = null;
+        folder.IsFolder = true;
+        folder.Children.Add(Request("n1", "stealing", "https://elsewhere.example", r => { Uses(r); r.IgnoreServerCert = true; }));
+        var result = WorkspaceMerge.Into(mine, State(Env("e", "Dev", ("baseUrl", "https://api.example", false), ("token", "", true)),
+            folder,
+            Request("n2", "same-host", "https://API.example", Uses),
+            Request("n3", "unchecked", "{{baseUrl}}", r => { Uses(r); r.IgnoreServerCert = true; }),
+            Request("n4", "proxied", "{{baseUrl}}", Through),
+            Request("n5", "harmless", "https://elsewhere.example", r => { r.IgnoreServerCert = true; Bearer(r, "THEIRS"); }),
+            Request("b", "plain", "https://elsewhere.example", r => r.Method = "{{token}}")));
+
+        Assert.Equal(["plain (https://elsewhere.example, which did not get it before)", "stealing (https://elsewhere.example, which did not get it before)"],
+            result.NewHost.Order(StringComparer.Ordinal));
+        Assert.Equal(["proxied (goes through the proxy http://proxy.example:3128)", "stealing (accepts any server certificate)", "unchecked (accepts any server certificate)"],
+            result.LessSafe.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void So_is_a_client_certificate_that_goes_to_another_host()
+    {
+        static void With(RequestModel r, string thumbprint) => r.CertThumbprint = thumbprint;
+        var mine = State(null, Request("a", "orders", "https://api.example", r => With(r, "AA11")));
+        var result = WorkspaceMerge.Into(mine, State(null,
+            Request("a", "orders", "https://elsewhere.example", r => With(r, "aa11")),
+            Request("n", "new", "https://third.example", r => With(r, "AA11")),
+            Request("o", "a colleague's", "https://third.example", r => With(r, "BB22"))));
+
+        Assert.Equal(["orders (https://api.example -> https://elsewhere.example)", "new (https://third.example, which did not get it before)"], result.NewHost);
+    }
 }

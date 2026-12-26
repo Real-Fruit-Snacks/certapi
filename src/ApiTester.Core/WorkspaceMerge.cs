@@ -8,7 +8,8 @@ public static class WorkspaceMerge
     /// <summary>What the person who merges has to know.</summary>
     /// <param name="Kept">The requests and variables whose secret is the target's own.</param>
     /// <param name="NewHost">The requests that go to another host after the merge, with a secret of the
-    /// target's: one of their own, or one in a variable.</param>
+    /// target's: one of their own, one in a variable, or its client certificate. Also those that send such a
+    /// variable or certificate where no request sent it before.</param>
     public sealed record Result(List<string> Kept, List<string> NewHost)
     {
         /// <summary>The requests with a secret of the target's that accept any server certificate or use
@@ -195,6 +196,8 @@ public static class WorkspaceMerge
         public readonly Variables Was = new(env);
         public Variables Is = new(null);
         public string With = "";
+        /// <summary>Where the secrets of the target went before the merge, and how.</summary>
+        public readonly HashSet<(string Secret, string Place)> Sent = new();
     }
 
     /// <summary>What decided where the requests of a workspace go. A copy, because a merge changes it.</summary>
@@ -231,7 +234,8 @@ public static class WorkspaceMerge
 
         /// <summary>Finds the requests that carry a secret of the target's to another place than before. An
         /// address is compared with its variables filled in: "{{baseUrl}}/items" is the same text after a merge
-        /// that gave baseUrl another value.</summary>
+        /// that gave baseUrl another value. A request that the merge brings along, and one that did not use the
+        /// secret before, are held against the places that got it.</summary>
         public void Compare(HashSet<CollectionNode> kept, Result result)
         {
             foreach (var way in _ways)
@@ -242,19 +246,45 @@ public static class WorkspaceMerge
                 if (way.Place >= 0) way.With = " with " + way.Is.Name;
             }
 
+            foreach (var way in _ways)
+                foreach (var was in _requests)
+                    foreach (string secret in Secrets(was, way.Was, way.Was))
+                    {
+                        string host = Host(was, way.Was.All);
+                        way.Sent.Add((secret, ""));
+                        way.Sent.Add((secret, Place(host)));
+                        if (was.IgnoreServerCert) way.Sent.Add((secret, Place(host, "unchecked")));
+                        if (Proxy(was, way.Was.All) is { } proxy) way.Sent.Add((secret, Place(proxy, "proxy")));
+                    }
+            int had = _nodes.Count;
+            Add(_state.Collections);
+            var seen = new HashSet<CollectionNode>();
+
             for (int i = 0; i < _nodes.Count; i++)
             {
                 var (node, was) = (_nodes[i], _requests[i]);
-                if (node.Request is not { } now) continue;
-                bool own = kept.Contains(node) || (ReferenceEquals(now, was) && HoldsSecret(now));
-                var used = _ways.FindAll(way => own || UsesSecret(now, way.Was, way.Is));
-                if (used.Find(way => !Host(was, way.Was.All).Equals(Host(now, way.Is.All), StringComparison.OrdinalIgnoreCase)) is { } host)
-                    result.NewHost.Add($"{node.Name}{host.With} ({Host(was, host.Was.Shown)} -> {Host(now, host.Is.Shown)})");
-                if (used.Count > 0 && now.IgnoreServerCert && !was.IgnoreServerCert)
+                if (node.Request is not { } now || !seen.Add(node)) continue;
+                bool brought = i >= had;
+                bool own = !brought && (kept.Contains(node) || (ReferenceEquals(now, was) && HoldsSecret(now)));
+                var used = brought ? [] : _ways.FindAll(way => own || Secrets(now, way.Was, way.Is).Exists(s => Known(way, s)));
+                if (used.Find(way => !Host(was, way.Was.All).Equals(Host(now, way.Is.All), StringComparison.OrdinalIgnoreCase)) is { } moved)
+                    result.NewHost.Add($"{node.Name}{moved.With} ({Host(was, moved.Was.Shown)} -> {Host(now, moved.Is.Shown)})");
+                else if (_ways.Find(way => IsNew(way, Host(now, way.Is.All))) is { } first)
+                    result.NewHost.Add($"{node.Name}{first.With} ({Host(now, first.Is.Shown)}, which did not get it before)");
+                if (now.IgnoreServerCert && ((used.Count > 0 && !was.IgnoreServerCert) || _ways.Exists(way => IsNew(way, Host(now, way.Is.All), "unchecked"))))
                     result.LessSafe.Add($"{node.Name} (accepts any server certificate)");
-                if (used.Find(way => Proxy(now, way.Is.All) is { } proxy && !proxy.Equals(Proxy(was, way.Was.All), StringComparison.OrdinalIgnoreCase)) is { } other)
+                if ((used.Find(way => Proxy(now, way.Is.All) is { } proxy && !proxy.Equals(Proxy(was, way.Was.All), StringComparison.OrdinalIgnoreCase)) ??
+                     _ways.Find(way => IsNew(way, Proxy(now, way.Is.All), "proxy"))) is { } other)
                     result.LessSafe.Add($"{node.Name}{other.With} (goes through the proxy {Proxy(now, other.Is.Shown)})");
+
+                bool IsNew(Way way, string? to, string how = "") =>
+                    to is { Length: > 0 } && Secrets(now, way.Was, way.Is).Exists(s => Known(way, s) && !way.Sent.Contains((s, Place(to, how))));
             }
+
+            static string Place(string to, string how = "") => how + " " + to.ToLowerInvariant();
+
+            // A certificate that the target never used says nothing: it is most likely a colleague's own.
+            static bool Known(Way way, string secret) => !secret.StartsWith(Certificate, StringComparison.Ordinal) || way.Sent.Contains((secret, ""));
         }
     }
 
@@ -265,20 +295,23 @@ public static class WorkspaceMerge
         return found.AuthSecrets + found.ProxyPasswords + found.RequestCredentials > 0;
     }
 
-    /// <summary>Whether a request fills in a secret variable that has the value it had before the merge, or a
-    /// variable of this computer's environment.</summary>
-    private static bool UsesSecret(RequestModel request, Variables was, Variables now)
+    private const string Certificate = "certificate ";
+
+    /// <summary>What a request sends that is not its own: the secret variables that have the value they had
+    /// before the merge, the variables of this computer's environment, and its client certificate.</summary>
+    private static List<string> Secrets(RequestModel request, Variables was, Variables now)
     {
-        List<string?> texts = [request.BaseUrl, request.Path, request.Body, request.AuthUser, request.AuthSecret, request.AuthScope,
+        List<string?> texts = [request.Method, request.BaseUrl, request.Path, request.Body, request.AuthUser, request.AuthSecret, request.AuthScope,
             request.Transport.ProxyUrl, request.Transport.ProxyUser, request.Transport.ProxyPassword];
         foreach (var p in request.QueryParams) texts.AddRange([p.Key, p.Value]);
         foreach (var h in request.Headers) texts.AddRange([h.Name, h.Value]);
         foreach (var f in request.FormParts) texts.AddRange([f.Name, f.Value, f.FileName]);
-        if (VariableResolver.EnvironmentTokens(texts).Count > 0) return true;
+        var found = VariableResolver.EnvironmentTokens(texts);
+        if (request.CertThumbprint is { Length: > 0 } thumbprint) found.Add(Certificate + thumbprint.ToUpperInvariant());
         foreach (string? text in texts)
             foreach (string name in VariableResolver.Names(text ?? ""))
-                if (was.IsSecret(name) && was.All[name] is { Length: > 0 } mine && now.All.TryGetValue(name, out string? value) && value == mine) return true;
-        return false;
+                if (was.IsSecret(name) && was.All[name] is { Length: > 0 } mine && now.All.TryGetValue(name, out string? value) && value == mine) found.Add(name);
+        return found;
     }
 
     private static string? Proxy(RequestModel request, Dictionary<string, string> variables) =>
