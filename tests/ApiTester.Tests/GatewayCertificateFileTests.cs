@@ -8,11 +8,12 @@ namespace ApiTester.Tests;
 /// backup) is waited for.</summary>
 public class GatewayCertificateFileTests
 {
-    /// <summary>Holds the file, and lets go of it once somebody has had time to run into that.</summary>
+    /// <summary>Holds the file, and lets go of it once somebody has had time to run into that. On a thread of its own:
+    /// the pool of a busy machine can take longer than anyone waits for the file.</summary>
     private static Task HoldAsync(string path, FileShare share)
     {
         var held = new FileStream(path, FileMode.Open, FileAccess.Read, share);
-        return Task.Run(async () => { await Task.Delay(300); held.Dispose(); });
+        return Task.Factory.StartNew(() => { Thread.Sleep(300); held.Dispose(); }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     [Fact]
