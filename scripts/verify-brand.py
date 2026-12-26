@@ -32,7 +32,12 @@ C_RST = "\033[0m" if USE_COLOR else ""
 RX_OKLCH = re.compile(r"gradient\([^)]*in oklch")
 RX_MODAL = re.compile(r"(?<![.\w$])(?:(?:window|self|globalThis)\.)?(?:alert|confirm|prompt)\s*\((?![^)]*\)\s*:)")
 RX_JS_COMMENTS = re.compile(r"//[^\n]*|/\*[\s\S]*?\*/")
-RX_PRIVATE = re.compile(r"\b(?:pn-selfhost|Eddy)\b")
+# Names of private repositories, as SHA-256: written out, they would be in public here themselves.
+PRIVATE_NAMES = {
+    "29b566345fb23ef6e9097cb2100ba8724d8253a39f0cfee35ca0c8480588449e",
+    "c9a5b5b74cee8935f51c172600b94ace06ee8de55df3f34b5c441249475ee638",
+}
+RX_NAMES = re.compile(r"\b(?=(\w+)(-\w+)?)")
 RX_OLD_STROKE = re.compile(r'stroke-width[:=]\s*["\']?1\.65')
 RX_CDN_FONTS = re.compile(r"fonts\.googleapis\.com|fonts\.gstatic\.com|use\.typekit\.net")
 RX_BANNED_COPY = re.compile(r"\b(blazing|supercharge|seamless|awesome)\b", re.I)
@@ -53,6 +58,15 @@ ORG_HUB_REPOS = {
     "rfs-brand",
     "rfs-themes",
 }
+
+
+def names_private_repo(text: str) -> bool:
+    """Whether a word of the text, or two joined by a hyphen, is the name of a private repository."""
+    words = set()
+    for word, more in RX_NAMES.findall(text):
+        words.add(word)
+        words.add(word + more)
+    return any(hashlib.sha256(w.encode()).hexdigest() in PRIVATE_NAMES for w in words)
 
 
 class Reporter:
@@ -356,7 +370,7 @@ def audit_repo(repo_path: str, rep: Reporter, github: bool = False):
                     html_files.append((rel, txt))
             if fn.endswith((".html", ".js", ".ts", ".json", ".toml", ".md", ".py")):
                 txt = open(fp, encoding="utf-8", errors="ignore").read()
-                if RX_PRIVATE.search(txt):
+                if names_private_repo(txt):
                     hits.append(f"private repo reference in {rel}")
 
     for rel, html in html_files:
@@ -662,7 +676,7 @@ def verify_brand_kit(args, rep: Reporter):
                         code_hits.append(f"legacy 1.65 stroke in {rel}")
                 if fn.endswith((".html", ".js", ".json", ".toml", ".md", ".py")):
                     txt = open(fp, encoding="utf-8", errors="ignore").read()
-                    if RX_PRIVATE.search(txt):
+                    if names_private_repo(txt):
                         code_hits.append(f"private repo reference in {rel}")
 
     if code_hits:
