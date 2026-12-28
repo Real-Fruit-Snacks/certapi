@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-28
+
 Fixes for the parts that fewer people use: cassettes, the MCP server, folder workspaces, the gateway and the proxy. Three things may need a look: a wrong name or value in `certapi.config.json` now stops the program, options that had no effect are refused, and `workspace import-dir` no longer takes over certificate pins by itself.
 
 ### Security
@@ -591,7 +593,7 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - The test suite no longer leaves a test CA in the user's Intermediate Certification Authorities store on every run. Windows copies the intermediates a TLS server sends into that store; hundreds of them made certificate chain building fail.
 
 ### Changed
-- `scripts/verify-brand.py` (from rfs-brand v2.5.0), the brand check `AGENTS.md` asks for before a push, is in the repository, and CI runs it.
+- `scripts/verify-brand.py` (from rfs-brand v2.5.0), the brand check to run before a push, is in the repository, and CI runs it.
 - The Release workflow publishes the same files a release built by hand has: the Native AOT, ReadyToRun and desktop zips beside the two exes, `msquic.dll`, the wordlist, the source as `certapi-<version>-src.tar.gz`, the dev kit, the Scoop manifest and `SHA256SUMS.txt`. It builds them with `scripts/package-release.ps1`. The dev-kit workflow takes `ref` and `upload` inputs when run by hand.
 - The help for `fuzz --raw-engine`, `send --dry-run` and `serve --h2-listener` describes the 2.1.2 limits and masking, and the wiki covers them along with UTF-16 HAR files and deeply nested XML.
 
@@ -4410,7 +4412,8 @@ Initial release.
 - Save any response (including binary) to a file.
 - Self-contained single-file executable — no installer, no admin rights, no runtime dependency.
 
-[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v4.1.0...HEAD
+[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v4.2.0...HEAD
+[4.2.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v4.1.0...v4.2.0
 [4.1.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v4.0.1...v4.1.0
 [4.0.1]: https://github.com/Real-Fruit-Snacks/certapi/compare/v4.0.0...v4.0.1
 [4.0.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.2...v4.0.0
